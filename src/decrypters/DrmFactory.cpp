@@ -18,7 +18,7 @@
 #if ANDROID
 #include "widevineandroid/WVDecrypter.h"
 #else
-#ifndef TARGET_DARWIN_EMBEDDED
+#if !defined(TARGET_DARWIN_EMBEDDED) && !defined(TARGET_WASM)
 #include "widevine/WVDecrypter.h"
 #endif
 #endif
@@ -111,8 +111,9 @@ std::shared_ptr<DRM::IDecrypter> DRM::FACTORY::GetDecrypter(STREAM_CRYPTO_KEY_SY
 #if ANDROID
     return std::make_shared<CWVDecrypterA>();
 #else
-// Darwin embedded are apple platforms different than MacOS (e.g. IOS)
-#ifndef TARGET_DARWIN_EMBEDDED
+// Darwin embedded are apple platforms different than MacOS (e.g. IOS); like WebAssembly
+// they cannot load the Widevine CDM library
+#if !defined(TARGET_DARWIN_EMBEDDED) && !defined(TARGET_WASM)
     return std::make_shared<CWVDecrypter>();
 #endif
 #endif
@@ -137,8 +138,9 @@ std::vector<std::shared_ptr<DRM::IDecrypter>> DRM::FACTORY::GetDecrypters()
 #if ANDROID
   drms.emplace_back(std::make_shared<CWVDecrypterA>());
 #else
-// Darwin embedded are apple platforms different than MacOS (e.g. IOS)
-#ifndef TARGET_DARWIN_EMBEDDED
+// Darwin embedded are apple platforms different than MacOS (e.g. IOS); like WebAssembly
+// they cannot load the Widevine CDM library
+#if !defined(TARGET_DARWIN_EMBEDDED) && !defined(TARGET_WASM)
   drms.emplace_back(std::make_shared<CWVDecrypter>());
 #endif
 #endif
