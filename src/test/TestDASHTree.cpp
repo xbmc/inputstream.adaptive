@@ -126,6 +126,13 @@ protected:
     return new TestAdaptiveStream(tree, adp, initialRepr);
   }
 
+  void StartStream(TestAdaptiveStream* stream)
+  {
+    stream->start_stream();
+    // prevent race condition leading to deadlock, see ReadSegments
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
   void ReadSegments(TestAdaptiveStream* stream,
                     uint32_t bytesToRead,
                     uint32_t reads)
@@ -698,6 +705,21 @@ TEST_F(DASHTreeTest, SuggestedPresentationDelay)
 {
   OpenTestFile("mpd/segtpl_spd.mpd", "https://foo.bar/segtpl_spd.mpd");
   EXPECT_EQ(tree->m_liveDelay, 32);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartExactSegmentDurations)
+{
+  // Video segments 1000-1029 of 1.92 secs, default live delay of 16 secs
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  EXPECT_EQ(tree->m_liveDelay, 16);
+
+  SetTestStream(NewStream(tree->m_periods[0]->GetAdaptationSets()[0].get()));
+  StartStream(testStream);
+  // Playback starts 9 segments (17.28 secs) from the live edge with segment 1021,
+  // the current segment is the one before
+  auto& currentSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(currentSeg.has_value());
+  EXPECT_EQ(currentSeg->m_number, 1020);
 }
 
 TEST_F(DASHTreeTest, SegmentTemplateStartNumber)
