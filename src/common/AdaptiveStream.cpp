@@ -692,6 +692,7 @@ bool adaptive::AdaptiveStream::start_stream()
       //! in the previous period when the current period has too few segments
       //! more likely live delay management should be moved just after manifest parsing and before period init
       auto timelineItRend = current_rep_->Timeline().rend();
+      auto itStart = timelineItRend;
 
       for (auto itSeg = current_rep_->Timeline().rbegin(); itSeg != timelineItRend;
            ++itSeg)
@@ -702,15 +703,82 @@ bool adaptive::AdaptiveStream::start_stream()
         // we may fall too close to the live edge to get new segments from manifest update
         if (totalDur > liveDelay && segCount >= minSegments)
         {
-          if (itSeg != timelineItRend)
-          {
-            // GetNextSegment used below requires the previous one, then advance
-            ++itSeg;
-            if (itSeg != timelineItRend)
-              current_rep_->current_segment_ = *itSeg;
-          }
+          itStart = itSeg;
           break;
         }
+      }
+
+      // The timeline cannot satisfy the delay, start from the oldest segment,
+      // the other streams still need the shared start position
+      if (itStart == timelineItRend)
+        itStart = std::prev(timelineItRend);
+
+      // Streams are opened one after another (e.g. the video can take seconds to
+      // open the DRM session), so each stream counting the delay from its own live
+      // edge can start at a different position. The first stream started sets the
+      // position, the others start from the segment that contains it, when it is
+      // not closer to the live edge than their own start and not too far from it
+      // Only the times of a SegmentTimeline are media times that include the
+      // presentation time offset, the generated ones are from the period start
+      double ptsOffsetSecs{0};
+      if (current_rep_->HasSegmentTemplate() && current_rep_->GetSegmentTemplate()->HasTimeline())
+      {
+        const auto& segTemplate = current_rep_->GetSegmentTemplate();
+        if (segTemplate->GetTimescale() > 0)
+        {
+          ptsOffsetSecs =
+              static_cast<double>(segTemplate->GetPresTimeOffset()) / segTemplate->GetTimescale();
+        }
+      }
+
+      // The times of a DASH SegmentList are from the first segment of each list
+      if (itStart != timelineItRend && m_tree->HasAbsoluteLiveTimeline() &&
+          !current_rep_->HasSegmentList() &&
+          m_tree->MatchLivePtsOffset(ptsOffsetSecs))
+      {
+        const double startSecs = static_cast<double>(itStart->startPTS_) / timescale;
+        const double startEndSecs = static_cast<double>(itStart->m_endPts) / timescale;
+        const std::optional<double> sharedStart = m_tree->GetLiveStartSecs();
+        // The times can be rounded to the timescale of each stream, without a tolerance
+        // a segment that starts at the shared position could be missed for the previous one
+        const double alignSecs =
+            sharedStart.value_or(0) + AdaptiveTree::LIVE_START_ALIGN_TOLERANCE_SECS;
+        bool isAligned{false};
+
+        if (sharedStart && alignSecs < startEndSecs &&
+            alignSecs >= startSecs - AdaptiveTree::LIVE_START_ALIGN_MAX_SECS)
+        {
+          for (auto itSeg = itStart; itSeg != timelineItRend; ++itSeg)
+          {
+            if (alignSecs >= static_cast<double>(itSeg->startPTS_) / timescale)
+            {
+              if (alignSecs < static_cast<double>(itSeg->m_endPts) / timescale)
+              {
+                itStart = itSeg;
+                isAligned = true;
+              }
+              break;
+            }
+          }
+        }
+
+        if (isAligned)
+        {
+          LOG::Log(LOGDEBUG, "[AS-%u] Live start aligned to the other streams at %.3f secs", clsId,
+                   *sharedStart);
+        }
+        else
+        {
+          m_tree->SetLiveStartSecs(startSecs);
+        }
+      }
+
+      if (itStart != timelineItRend)
+      {
+        // GetNextSegment used below requires the previous one
+        auto itPrev = std::next(itStart);
+        if (itPrev != timelineItRend)
+          current_rep_->current_segment_ = *itPrev;
       }
     }
     else

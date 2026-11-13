@@ -21,6 +21,7 @@
 #include <algorithm>
 // #include <cassert>
 #include <chrono>
+#include <cmath>
 
 using namespace PLAYLIST;
 using namespace UTILS;
@@ -110,6 +111,27 @@ namespace adaptive
 
     std::lock_guard<std::mutex> lock(m_chaptersSnapshotMutex);
     m_chaptersSnapshot = std::move(snapshot);
+  }
+
+  std::optional<double> AdaptiveTree::GetLiveStartSecs() const
+  {
+    std::lock_guard<std::mutex> lock(m_liveStartMutex);
+    return m_liveStartSecs;
+  }
+
+  void AdaptiveTree::SetLiveStartSecs(double secs)
+  {
+    std::lock_guard<std::mutex> lock(m_liveStartMutex);
+    m_liveStartSecs = secs;
+  }
+
+  bool AdaptiveTree::MatchLivePtsOffset(double offsetSecs)
+  {
+    std::lock_guard<std::mutex> lock(m_liveStartMutex);
+    if (!m_livePtsOffsetSecs)
+      m_livePtsOffsetSecs = offsetSecs;
+
+    return std::abs(*m_livePtsOffsetSecs - offsetSecs) <= LIVE_PTS_OFFSET_TOLERANCE_SECS;
   }
 
   void AdaptiveTree::PostOpen()
