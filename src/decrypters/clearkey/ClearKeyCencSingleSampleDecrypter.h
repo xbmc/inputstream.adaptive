@@ -82,6 +82,7 @@ private:
 
   DRM::Config m_config;
   std::vector<uint8_t> m_defaultKeyId;
+  bool m_isManifestKey{false}; // If true, the key is provided by the manifest, not by a license
   std::string m_sessionId;
   static uint32_t g_sessionIdCount;
 };

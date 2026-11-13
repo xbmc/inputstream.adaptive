@@ -9,12 +9,14 @@
 #pragma once
 
 #include "SampleReader.h"
+#include "utils/Bento4Utils.h"
 
 #include <bento4/Ap4.h>
 #include <bento4/Ap4LinearReader.h>
 
 #include <memory>
 #include <mutex>
+#include <vector>
 
 // forwards
 class CAdaptiveCencSampleDecrypter;
@@ -135,8 +137,8 @@ protected:
 private:
   void UpdateSampleDescription();
   void ParseTrafTfrf(AP4_UuidAtom* uuidAtom);
-  void ParseTrafSgpd(AP4_ContainerAtom* traf);
-  void ParseMoofPssh(AP4_ContainerAtom* moof);
+  // Handle the DRM data of the fragment that is going to be read
+  void SetFragmentDrmInfo(const UTILS::BENTO4::FragmentDrmInfo& info);
 
   AP4_Track* m_track;
   AP4_UI32 m_poolId{0};
@@ -158,6 +160,9 @@ private:
   std::shared_ptr<DRM::DRMSession> m_drmSession;
   std::unique_ptr<CAdaptiveCencSampleDecrypter> m_decrypter;
   CryptoInfo m_readerCryptoInfo{};
+  std::vector<uint8_t> m_fragmentKid; // KID of the current fragment from SEIG, empty if none
+  std::vector<uint8_t> m_lastSeigKid; // Last logged SEIG KID
+  bool m_isOtherKidsWarned{false};
 
   std::shared_ptr<CLinearReader> m_lReader;
 };

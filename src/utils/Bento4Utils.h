@@ -68,5 +68,42 @@ public:
 std::vector<std::vector<std::uint8_t>> FindMoofPsshList(AP4_ContainerAtom* moof,
                                                         const std::uint8_t* systemId);
 
+// \brief Get the KID that the SEIG sample group assigns to the samples of a fragment
+//        (key rotation, ISO/IEC 23001-7). The SBGP box maps the samples to the entries
+//        of the SGPD box of the fragment. Only one KID per fragment is supported: when the
+//        samples use more KIDs, the KID of the first protected entry is returned and
+//        isPartial is set. Groups of the init segment (SBGP index up to 0x10000) are
+//        not resolved.
+// \param traf The TRAF atom
+// \param isPartial[OUT] Set when the fragment uses also other KIDs than the returned one
+// \return The 16-byte KID, or empty when the fragment has no KID of its own
+//         (the default KID of the track applies)
+std::vector<std::uint8_t> GetTrafSeigKid(AP4_ContainerAtom* traf, bool& isPartial);
+
+// \brief Find the TRAF of a track in a MOOF, a MOOF can contain the TRAFs of several tracks
+// \param moof The MOOF atom
+// \param trackId The track ID
+// \return The TRAF of the track, otherwise the first TRAF, nullptr if there is none
+AP4_ContainerAtom* FindTrackTraf(AP4_ContainerAtom* moof, AP4_UI32 trackId);
+
+// \brief The DRM data that a media segment carries for the fragment of a track
+struct FragmentDrmInfo
+{
+  // KID from the SEIG sample group, empty when the default KID of the track applies
+  std::vector<std::uint8_t> kid;
+  // The samples use also other KIDs than the one above, this is not supported
+  bool hasOtherKids{false};
+  // Data field of the PSSH boxes of the DRM system asked for, see FindMoofPsshList
+  std::vector<std::vector<std::uint8_t>> psshList;
+};
+
+// \brief Read the DRM data of a fragment from its MOOF
+// \param moof The MOOF atom
+// \param trackId The track ID
+// \param systemId The 16-byte ID of the DRM system whose PSSH boxes are returned
+FragmentDrmInfo ParseFragmentDrmInfo(AP4_ContainerAtom* moof,
+                                     AP4_UI32 trackId,
+                                     const std::uint8_t* systemId);
+
 } // namespace BENTO4
 } // namespace UTILS

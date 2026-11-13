@@ -483,6 +483,8 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
                                                 AP4_Position mdat_payload_offset,
                                                 AP4_UI64 mdat_payload_size)
 {
+  m_fragmentKid.clear();
+
   // Clone outside AP4_DYNAMIC_CAST: with AP4_CONFIG_NO_RTTI (set for Android in Ap4Config.h)
   // the macro evaluates its argument twice, which cloned the moof twice and leaked one copy
   // (including its trun and senc atoms) for every fragment.
@@ -574,14 +576,14 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
       AP4_CencSampleInfoTable* sample_table{nullptr};
       AP4_UI32 algorithm_id = 0;
 
-      AP4_ContainerAtom* traf =
-          AP4_DYNAMIC_CAST(AP4_ContainerAtom, moof->GetChild(AP4_ATOM_TYPE_TRAF, 0));
+      // The per-fragment KID and the sample encryption data are of this track
+      AP4_ContainerAtom* traf = BENTO4::FindTrackTraf(moof, m_track->GetId());
 
       if (!traf)
         return AP4_ERROR_INVALID_FORMAT;
 
-      ParseMoofPssh(moof);
-      ParseTrafSgpd(traf);
+      SetFragmentDrmInfo(
+          BENTO4::ParseFragmentDrmInfo(moof, m_track->GetId(), DRM::ID_WIDEVINE));
 
       bool isDefaultProtected{true};
       AP4_ContainerAtom* schi = m_protectedDesc->GetSchemeInfo()->GetSchiAtom();
@@ -648,8 +650,9 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
 SUCCESS:
   if (m_drmSession && m_codecHandler)
   {
-    //! @todo: if the media segment/package provide a different KID, the decrypter should be informed (key rotation)
-    std::vector<uint8_t> kid = DRM::ConvertKidStrToBytes(m_drmSession->kid);
+    // The KID of the SEIG sample group has precedence over the default KID (key rotation)
+    const std::vector<uint8_t> kid =
+        m_fragmentKid.empty() ? DRM::ConvertKidStrToBytes(m_drmSession->kid) : m_fragmentKid;
 
     if (AP4_FAILED(m_drmSession->decrypter->SetFragmentInfo(
             m_poolId, kid, m_codecHandler->m_naluLengthSize, m_codecHandler->m_extraData,
@@ -781,61 +784,27 @@ void CFragmentedSampleReader::ParseTrafTfrf(AP4_UuidAtom* uuidAtom)
   }
 }
 
-void CFragmentedSampleReader::ParseTrafSgpd(AP4_ContainerAtom* traf)
+void CFragmentedSampleReader::SetFragmentDrmInfo(const BENTO4::FragmentDrmInfo& info)
 {
-  std::vector<BENTO4::CencSeigGroupEntry> seigEntries;
-
-  AP4_Atom* childAtom{nullptr};
-  unsigned int atomIndex{0};
-
-  while ((childAtom = traf->GetChild(AP4_ATOM_TYPE_SGPD, atomIndex++)) != nullptr)
+  if (info.hasOtherKids && !m_isOtherKidsWarned)
   {
-    auto sgpdAtom = static_cast<BENTO4::FMP4SgpdAtom*>(childAtom);
-
-    if (sgpdAtom->GetGroupingType() != AP4_ATOM_TYPE('s', 'e', 'i', 'g'))
-      continue;
-
-    seigEntries = sgpdAtom->GetSeigEntries();
-
-    break; // Assume that only a single SGPD can contains SEIG
+    m_isOtherKidsWarned = true;
+    LOG::LogF(LOGWARNING, "The samples of a fragment use multiple KIDs (SEIG sample group), "
+                          "this is not supported, only the first KID is used");
   }
 
-  if (!seigEntries.empty())
+  if (!info.kid.empty() && info.kid != m_lastSeigKid)
   {
-    //! @todo: Key rotation feature not implemented
-    LOG::LogF(LOGDEBUG, "Found TRAF/SGPD/SEIG boxes with %zu entries", seigEntries.size());
-    for (auto& entry : seigEntries)
-    {
-      if (entry.isProtected && !entry.keySets.empty())
-      {
-        LOG::LogF(LOGDEBUG, "Protected SEIG box entry have %zu key sets", entry.keySets.size());
-      }
-    }
+    LOG::LogF(LOGDEBUG, "Fragment KID from the SEIG sample group: %s",
+              STRING::ToHexadecimal(info.kid).c_str());
+    m_lastSeigKid = info.kid;
   }
-}
+  m_fragmentKid = info.kid;
 
-void CFragmentedSampleReader::ParseMoofPssh(AP4_ContainerAtom* moof)
-{
-  std::vector<AP4_PsshAtom*> psshEntries;
-
-  AP4_Atom* childAtom{nullptr};
-  unsigned int atomIndex{0};
-
-  while ((childAtom = moof->GetChild(AP4_ATOM_TYPE_PSSH, atomIndex++)) != nullptr)
-  {
-    auto psshAtom = static_cast<AP4_PsshAtom*>(childAtom);
-    psshEntries.emplace_back(psshAtom);
-  }
-
-  if (!psshEntries.empty())
-  {
-    //! @todo: Media segments can contains PSSH also when there is no Key rotation
-    //! @todo: Key rotation feature not implemented
-    //! Possible use case: MPD dont provide KID/PSSH and init segment has default KID 00000000000000000000000000000000
-    //! a placeholder that means no default KID, so its needed initialize DRM later time when we can
-    //! parse a media segment with a PSSH (or SEIG box)
-    LOG::LogF(LOGDEBUG, "Found %zu PSSH on media segment", psshEntries.size());
-  }
+  //! @todo: request the license of a new key with the PSSH of the media segment (key rotation).
+  //! Media segments can contain PSSH also when there is no key rotation
+  if (!info.psshList.empty())
+    LOG::LogF(LOGDEBUG, "Found %zu PSSH on media segment", info.psshList.size());
 }
 
 CLinearReader::CLinearReader(AP4_ByteStream* input, AP4_Movie* movie)
