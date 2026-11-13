@@ -579,6 +579,20 @@ TEST_F(UtilsTest, ParseWidevinePsshMalformed)
   EXPECT_TRUE(keyIds.empty());
 }
 
+TEST_F(UtilsTest, HasPsshKeyId)
+{
+  const std::vector<uint8_t> zeroKid(16, 0);
+  const std::vector<uint8_t> kid(16, 0xAB);
+  constexpr uint8_t commonSystemId[16] = {0x10, 0x77, 0xef, 0xec, 0xc0, 0xb2, 0x4d, 0x02,
+                                          0xac, 0xe3, 0x3c, 0x1e, 0x52, 0xe2, 0xfb, 0x4b};
+
+  EXPECT_TRUE(DRM::HasPsshKeyId(DRM::PSSH::Make(commonSystemId, {kid}, {}, 1)));
+  EXPECT_TRUE(DRM::HasPsshKeyId(DRM::PSSH::Make(commonSystemId, {zeroKid, kid}, {}, 1)));
+  EXPECT_FALSE(DRM::HasPsshKeyId(DRM::PSSH::Make(commonSystemId, {zeroKid}, {}, 1)));
+  EXPECT_FALSE(DRM::HasPsshKeyId({}));
+  EXPECT_FALSE(DRM::HasPsshKeyId({1, 2, 3, 4}));
+}
+
 TEST_F(UtilsTest, IsAllZeroKey)
 {
   EXPECT_TRUE(DRM::IsAllZeroKey(MakeKid(0x00)));

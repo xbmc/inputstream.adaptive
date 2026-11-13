@@ -255,6 +255,20 @@ bool DRM::IsValidPsshHeader(const std::vector<uint8_t>& pssh)
   return pssh.size() >= 8 && std::equal(pssh.begin() + 4, pssh.begin() + 8, PSSHBOX_HEADER_PSSH);
 }
 
+bool DRM::HasPsshKeyId(const std::vector<uint8_t>& pssh)
+{
+  if (!IsValidPsshHeader(pssh))
+    return false;
+
+  PSSH parser;
+  if (!parser.Parse(pssh))
+    return false;
+
+  const auto& keyIds = parser.GetKeyIds();
+  return std::any_of(keyIds.cbegin(), keyIds.cend(), [](const std::vector<uint8_t>& keyId)
+                     { return !keyId.empty() && !IsAllZeroKey(keyId); });
+}
+
 std::vector<uint8_t> DRM::PSSH::Make(const uint8_t* systemId,
                                      const std::vector<std::vector<uint8_t>>& keyIds,
                                      const std::vector<uint8_t>& initData,

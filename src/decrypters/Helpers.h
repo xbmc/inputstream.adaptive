@@ -122,6 +122,13 @@ std::string ConvertKidBytesToUUID(std::vector<uint8_t> kid);
 
 bool IsValidPsshHeader(const std::vector<uint8_t>& pssh);
 
+/*!
+ * \brief Determines if a PSSH box has at least one KID that is not all zeros.
+ * \param pssh The PSSH box
+ * \return True if a KID is found, otherwise false.
+ */
+bool HasPsshKeyId(const std::vector<uint8_t>& pssh);
+
 class PSSH
 {
 public:
