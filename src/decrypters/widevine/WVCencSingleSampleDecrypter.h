@@ -8,15 +8,25 @@
 
 #pragma once
 
+#include "WVKeyRequests.h"
 #include "cdm/media/cdm/api/content_decryption_module.h"
 #include "common/AdaptiveCencSampleDecrypter.h"
 #include "decrypters/HelperWv.h"
 #include "decrypters/IDecrypter.h"
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <future>
 #include <list>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace media
 {
@@ -43,10 +53,7 @@ public:
                        Capabilities& caps,
                        DRMMediaType mediaType);
   virtual std::string GetSessionId() override;
-  void CloseSessionId();
   AP4_DataBuffer GetChallengeData();
-
-  void SetSession(const std::string sessionId, const uint8_t* data, const size_t dataSize);
 
   bool HasKeyId(const std::vector<uint8_t>& keyid);
 
@@ -87,21 +94,54 @@ public:
   void SetDefaultKeyId(const std::vector<uint8_t>& keyId) override;
   void AddKeyId(const std::vector<uint8_t>& keyId) override;
 
+  void OnFragmentDrmInfo(const std::vector<uint8_t>& keyId,
+                         bool isSeigKid,
+                         const std::vector<std::vector<uint8_t>>& psshList) override;
+  std::shared_future<void> GetPendingKey(const std::vector<uint8_t>& keyId) override;
+
   // IWVObserver interface
   void OnNotify(const CdmMessage& message) override;
   void OnKeyStatusChangeNotify(const std::string& sessionId,
                                const std::vector<DRM::KeyInfo>& keysInfo) override;
 
 private:
+  // A session of the CDM with the keys of its license
+  struct CdmSession
+  {
+    std::string id;
+    std::vector<uint8_t> pssh; // The PSSH box used to open it
+    std::vector<uint8_t> keyId; // KID the license is requested for, used by the license wrapper
+    std::vector<uint8_t> challenge; // Message to be sent to the license server, empty if none
+    std::vector<DRM::KeyInfo> keys;
+  };
+  using SessionPtr = std::shared_ptr<CdmSession>;
+
+  /*!
+   * \brief Open a CDM session. It is set as m_openingSession, to get its messages and keys,
+   *        the caller must then add it to m_sessions or close it.
+   * \param timeout[OPT] Max time to wait for the CDM
+   * \return The session, nullptr if failed
+   */
+  SessionPtr OpenSession(const std::vector<uint8_t>& pssh,
+                         const std::vector<uint8_t>& keyId,
+                         std::optional<std::chrono::seconds> timeout);
+  void CloseSession(const SessionPtr& session);
+  SessionPtr GetCurrentSession();
   void CheckLicenseRenewal();
-  bool SendSessionMessage();
+  bool SendSessionMessage(const SessionPtr& session);
+  bool HasChallenge(const SessionPtr& session);
+
+  // In-band key rotation, the license requests are made on a worker thread
+  bool StartRenewalThreadLocked();
+  void RenewalThreadLoop();
+  bool RenewSession(const CWVKeyRequests::Request& request);
+
+  // The "Locked" methods require m_stateLock
+  SessionPtr FindSessionLocked(const std::string& sessionId) const;
+  DRM::KeyStatus GetKeyStatusLocked(const std::vector<uint8_t>& keyId) const;
+  bool IsRenewedLocked(const CdmSession& session, const CWVKeyRequests::Request& request) const;
 
   IWVCdmAdapter<media::CdmAdapter>* m_cdmAdapter;
-  std::string m_strSession;
-  std::vector<uint8_t> m_pssh;
-  AP4_DataBuffer m_challenge;
-  std::vector<uint8_t> m_defaultKeyId;
-  std::vector<DRM::KeyInfo> m_keys;
 
   uint16_t m_hdcpVersion{DRM::HDCP_V_MAX};
   int m_hdcpLimit{0};
@@ -163,13 +203,34 @@ private:
                                       bool convertAnnexB,
                                       std::vector<cdm::SubsampleEntry>& rebuiltSubs);
 
-  uint32_t m_promiseId;
   bool m_isDrained;
 
   std::list<media::CdmVideoFrame> m_videoFrames;
-  std::mutex m_renewalLock;
+
+  // Serializes the license requests, the decrypter is shared by the audio and video streams
+  std::mutex m_sessionActionLock;
+
+  // Guards the members below, the data of the sessions and the HDCP limits. They are used by
+  // the CDM callbacks, the demux and decoding threads and the renewal worker. Never held while
+  // calling the CDM, that runs the callbacks synchronously.
+  // It can be taken while holding m_sessionActionLock, never the opposite
+  std::mutex m_stateLock;
+  std::vector<uint8_t> m_defaultKeyId;
+  // From the oldest to the newest, the last one is the current one. The replaced sessions are
+  // kept open for a while, the buffered samples can still need their keys
+  std::deque<SessionPtr> m_sessions;
+  SessionPtr m_openingSession; // Without a license yet, the current session stays in use
+  // The CDM sends the message of a new session before its ID is known, and the CDM adapter
+  // sends the messages of all the sessions to all the decrypters: kept until the ID is known
+  bool m_isOpeningSession{false};
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> m_openingMessages;
+  CWVKeyRequests m_keyRequests;
+  std::condition_variable m_requestsCv; // New request, or stop
+  std::atomic<bool> m_isStopping{false};
+  std::thread m_renewalThread;
+
   CryptoMode m_EncryptionMode;
 
   std::optional<cdm::VideoDecoderConfig_3> m_currentVideoDecConfig;
-  bool m_isTestingCapabilities{false};
+  std::atomic<bool> m_isTestingCapabilities{false};
 };

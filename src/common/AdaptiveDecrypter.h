@@ -13,6 +13,7 @@
 #include "utils/ResultType.h"
 
 #include <cstdint>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -75,4 +76,26 @@ public:
    * \brief The session ID, is mandatory to distinguish sessions.
    */
   virtual std::string GetSessionId() = 0;
+
+  /*!
+   * \brief In-band key rotation: called for each fragment that has a KID, the decrypter can
+   *        request the licenses of the keys that it does not have yet. It must not block.
+   * \param keyId The KID of the fragment
+   * \param isSeigKid True if the KID is from the SEIG sample group of the fragment,
+   *                  false if it is the default KID
+   * \param psshList The data of the Widevine PSSH boxes of the media segment
+   */
+  virtual void OnFragmentDrmInfo(const std::vector<uint8_t>& keyId,
+                                 bool isSeigKid,
+                                 const std::vector<std::vector<uint8_t>>& psshList)
+  {
+  }
+
+  /*!
+   * \brief In-band key rotation: get a future to wait for a key whose license is being requested.
+   * \param keyId The KID
+   * \return A future that is ready when the key is usable or when the request has ended, also
+   *         with a failure. Not valid when there is nothing to wait for.
+   */
+  virtual std::shared_future<void> GetPendingKey(const std::vector<uint8_t>& keyId) { return {}; }
 };

@@ -14,6 +14,8 @@
 #include <bento4/Ap4.h>
 #include <bento4/Ap4LinearReader.h>
 
+#include <chrono>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -122,6 +124,7 @@ public:
   bool GetFragmentInfo(uint64_t& duration) override;
   uint32_t GetTimeScale() const override { return m_track->GetMediaTimeScale(); }
   CryptoInfo GetReaderCryptoInfo() const override { return m_readerCryptoInfo; }
+  bool IsWaitingForKey(std::chrono::steady_clock::time_point deadline) override;
 
   /*!
    * \brief Create a new reader by sharing the same data reader and segment management (AdaptiveStream).
@@ -141,6 +144,12 @@ private:
   void ParseTrafTfrf(AP4_UuidAtom* uuidAtom);
   // Handle the DRM data of the fragment that is going to be read
   void SetFragmentDrmInfo(const UTILS::BENTO4::FragmentDrmInfo& info);
+  // KID of the samples: from SEIG, else the default KID of the session, empty if none or zeros
+  std::vector<uint8_t> GetKeyId() const;
+  // Hold a sample just read if its key is being requested, see IsWaitingForKey
+  bool HoldSampleForKey(const AP4_DataBuffer& sampleData);
+  void DropHeldSample();
+  void UpdateSampleTime();
 
   AP4_Track* m_track;
   AP4_UI32 m_poolId{0};
@@ -165,6 +174,14 @@ private:
   std::vector<uint8_t> m_fragmentKid; // KID of the current fragment from SEIG, empty if none
   std::vector<uint8_t> m_lastSeigKid; // Last logged SEIG KID
   bool m_isOtherKidsWarned{false};
+
+  // In-band key rotation: m_sample is waiting for its key, this is its encrypted data
+  bool m_isSampleHeld{false};
+  AP4_DataBuffer m_heldSampleData;
+  std::shared_future<void> m_pendingKey;
+  std::chrono::steady_clock::time_point m_keyWaitStart;
+  bool m_isKeyChecked{false}; // The key of the current fragment has been checked
+  bool m_isKeyRechecked{false}; // Checked again after a decrypt failure
 
   std::shared_ptr<CLinearReader> m_lReader;
 };

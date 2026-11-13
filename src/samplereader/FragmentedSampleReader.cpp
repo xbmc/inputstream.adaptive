@@ -30,6 +30,7 @@
 #include <bento4/Ap4SencAtom.h>
 
 #include <algorithm>
+#include <chrono>
 #include <limits>
 #include <memory>
 
@@ -45,6 +46,10 @@ constexpr AP4_UI32 FMP4_SAMPLE_FORMAT_WVTT = AP4_ATOM_TYPE('w', 'v', 't', 't');
 // Max number of top-level atoms inspected after the MOOV while looking for the first MOOF
 // (usually only STYP/SIDX/PRFT/EMSG precede it)
 constexpr unsigned int MOOF_SEARCH_MAX_ATOMS = 16;
+
+// In-band key rotation: max wait for the license of a new key, meanwhile the player plays
+// what it has buffered. Enough for a license request and its retries
+constexpr std::chrono::seconds KEY_WAIT_MAX{10};
 
 CryptoMode GetCryptoMode(const AP4_ProtectedSampleDescription& desc)
 {
@@ -356,9 +361,15 @@ AP4_Result CFragmentedSampleReader::ReadSample()
 
   AP4_Result result;
   AP4_DataBuffer sampleData;
-  if (!m_codecHandler->ReadNextSample(m_sample, m_sampleData))
+  if (m_isSampleHeld || !m_codecHandler->ReadNextSample(m_sample, m_sampleData))
   {
-    if (AP4_FAILED(result = m_lReader->ExecReadNextSample(this, m_track->GetId(), m_sample, sampleData)))
+    if (m_isSampleHeld)
+    {
+      // The wait for the key is over, go on with the sample already read
+      sampleData.SetData(m_heldSampleData.GetData(), m_heldSampleData.GetDataSize());
+      DropHeldSample();
+    }
+    else if (AP4_FAILED(result = m_lReader->ExecReadNextSample(this, m_track->GetId(), m_sample, sampleData)))
     {
       m_sampleData.SetDataSize(0);
 
@@ -383,6 +394,13 @@ AP4_Result CFragmentedSampleReader::ReadSample()
       }
       return result;
     }
+    else if (HoldSampleForKey(sampleData))
+    {
+      // Success with no data, the caller has to check IsWaitingForKey
+      m_sampleData.SetDataSize(0);
+      UpdateSampleTime();
+      return AP4_SUCCESS;
+    }
 
     //AP4_AvcSequenceParameterSet sps;
     //AP4_AvcFrameParser::ParseFrameForSPS(m_sampleData.GetData(), m_sampleData.GetDataSize(), 4, sps);
@@ -398,6 +416,12 @@ AP4_Result CFragmentedSampleReader::ReadSample()
                                                         NULL, streamType)))
       {
         LOG::Log(LOGERROR, "Decrypt Sample returns failure!");
+        // The key can still come with a license being requested, check it once more
+        if (!m_isKeyRechecked)
+        {
+          m_isKeyRechecked = true;
+          m_isKeyChecked = false;
+        }
         if (++m_failCount > 50)
         {
           Reset(true);
@@ -411,6 +435,7 @@ AP4_Result CFragmentedSampleReader::ReadSample()
       else
       {
         m_failCount = 0;
+        m_isKeyRechecked = false;
       }
     }
     else if (useDecryptingDecoder)
@@ -441,12 +466,66 @@ AP4_Result CFragmentedSampleReader::ReadSample()
     }
   }
 
-  m_dts = (m_sample.GetDts() * m_timeBaseExt) / m_timeBaseInt;
-  m_pts = (m_sample.GetCts() * m_timeBaseExt) / m_timeBaseInt;
+  UpdateSampleTime();
 
   m_codecHandler->UpdatePPSId(m_sampleData);
 
   return AP4_SUCCESS;
+}
+
+void CFragmentedSampleReader::UpdateSampleTime()
+{
+  m_dts = (m_sample.GetDts() * m_timeBaseExt) / m_timeBaseInt;
+  m_pts = (m_sample.GetCts() * m_timeBaseExt) / m_timeBaseInt;
+}
+
+bool CFragmentedSampleReader::HoldSampleForKey(const AP4_DataBuffer& sampleData)
+{
+  // Checked once per fragment, and once more after a decrypt failure
+  if (m_isKeyChecked || !m_decrypter || !m_drmSession)
+    return false;
+  m_isKeyChecked = true;
+
+  const std::vector<uint8_t> keyId = GetKeyId();
+  m_pendingKey = m_drmSession->decrypter->GetPendingKey(keyId);
+  if (!m_pendingKey.valid())
+    return false;
+
+  LOG::LogF(LOGDEBUG, "Waiting for the key of KID %s", STRING::ToHexadecimal(keyId).c_str());
+  m_keyWaitStart = std::chrono::steady_clock::now();
+  m_heldSampleData.SetData(sampleData.GetData(), sampleData.GetDataSize());
+  m_isSampleHeld = true;
+  return true;
+}
+
+void CFragmentedSampleReader::DropHeldSample()
+{
+  m_isSampleHeld = false;
+  m_heldSampleData.SetDataSize(0);
+  m_pendingKey = {};
+}
+
+bool CFragmentedSampleReader::IsWaitingForKey(std::chrono::steady_clock::time_point deadline)
+{
+  if (!m_isSampleHeld)
+    return false;
+
+  const auto keyDeadline = m_keyWaitStart + KEY_WAIT_MAX;
+  const bool isReady =
+      m_pendingKey.wait_until(std::min(deadline, keyDeadline)) == std::future_status::ready;
+  const auto now = std::chrono::steady_clock::now();
+  if (!isReady && now < keyDeadline)
+    return true;
+
+  LOG::LogF(isReady ? LOGDEBUG : LOGWARNING, "Wait for the key %s after %lld ms",
+            isReady ? "ended" : "timed out",
+            static_cast<long long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - m_keyWaitStart)
+                    .count()));
+
+  // Decrypt the sample. Tried also without the key, the failure is handled by ReadSample
+  ReadSampleAsync();
+  return IsReadSampleAsyncWorking(deadline);
 }
 
 void CFragmentedSampleReader::Reset(bool bEOS)
@@ -454,6 +533,8 @@ void CFragmentedSampleReader::Reset(bool bEOS)
   m_lReader->Reset(); // Note: all shared readers call the same shared reader reset
 
   m_eos = bEOS;
+  DropHeldSample();
+  m_isKeyChecked = false;
   if (m_codecHandler)
     m_codecHandler->Reset();
 }
@@ -505,6 +586,8 @@ bool CFragmentedSampleReader::TimeSeek(uint64_t pts)
 {
   // compensate the pts diff with the manifest timing
   pts += m_ptsDiff;
+  DropHeldSample();
+  m_isKeyChecked = false;
 
   AP4_Ordinal sampleIndex;
   AP4_UI64 seekPos(static_cast<AP4_UI64>((pts * m_timeBaseInt) / m_timeBaseExt));
@@ -578,6 +661,8 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
                                                 AP4_UI64 mdat_payload_size)
 {
   m_fragmentKid.clear();
+  m_isKeyChecked = false;
+  m_isKeyRechecked = false;
 
   // Clone outside AP4_DYNAMIC_CAST: with AP4_CONFIG_NO_RTTI (set for Android in Ap4Config.h)
   // the macro evaluates its argument twice, which cloned the moof twice and leaked one copy
@@ -895,10 +980,22 @@ void CFragmentedSampleReader::SetFragmentDrmInfo(const BENTO4::FragmentDrmInfo& 
   }
   m_fragmentKid = info.kid;
 
-  //! @todo: request the license of a new key with the PSSH of the media segment (key rotation).
-  //! Media segments can contain PSSH also when there is no key rotation
-  if (!info.psshList.empty())
-    LOG::LogF(LOGDEBUG, "Found %zu PSSH on media segment", info.psshList.size());
+  // The decrypter requests the license of a new key (key rotation)
+  const std::vector<uint8_t> keyId = GetKeyId();
+  if (m_drmSession && !keyId.empty())
+    m_drmSession->decrypter->OnFragmentDrmInfo(keyId, !info.kid.empty(), info.psshList);
+}
+
+std::vector<uint8_t> CFragmentedSampleReader::GetKeyId() const
+{
+  // The KID of the SEIG sample group has precedence over the default KID (key rotation)
+  if (!m_fragmentKid.empty() || !m_drmSession)
+    return m_fragmentKid;
+
+  std::vector<uint8_t> keyId = DRM::ConvertKidStrToBytes(m_drmSession->kid);
+  if (DRM::IsAllZeroKey(keyId))
+    keyId.clear();
+  return keyId;
 }
 
 CLinearReader::CLinearReader(AP4_ByteStream* input, AP4_Movie* movie)

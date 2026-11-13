@@ -166,6 +166,16 @@ public:
            m_readSampleAsyncState.wait_until(deadline) != std::future_status::ready;
   }
 
+  /*!
+   * \brief Check if the reader has read a sample that cannot be decrypted yet, because the
+   *        license of its key is being requested (in-band key rotation). Not to be called
+   *        while the async ReadSample is working. When the wait is over the sample is
+   *        decrypted with an async ReadSample.
+   * \param deadline When to stop waiting
+   * \return Return true if the sample is not ready yet, otherwise false
+   */
+  virtual bool IsWaitingForKey(std::chrono::steady_clock::time_point deadline) { return false; }
+
   void SetObserver(SampleReaderObserver* observer) { m_observer = observer; }
 
 protected:

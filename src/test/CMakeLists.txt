@@ -11,10 +11,12 @@ add_executable(${BINARY}
     TestSmoothTree.cpp
     TestHelper.cpp
     TestUtils.cpp
+    TestWVKeyRequests.cpp
     ../aes_decrypter.cpp
     ../decrypters/Helpers.cpp
     ../decrypters/HelperPr.cpp
     ../decrypters/HelperWv.cpp
+    ../decrypters/widevine/WVKeyRequests.cpp
     ../parser/DASHTree.cpp
     ../parser/HLSTree.cpp
     ../parser/SmoothTree.cpp

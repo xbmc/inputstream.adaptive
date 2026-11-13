@@ -25,7 +25,10 @@
 #include "utils/Utils.h"
 #include "utils/log.h"
 
+#include <algorithm>
 #include <mutex>
+#include <stdexcept>
+#include <system_error>
 #include <thread>
 
 using namespace UTILS;
@@ -35,6 +38,27 @@ namespace
 #ifdef TARGET_WEBOS
 constexpr size_t DECRYPTION_SVP_MARGIN = 64;
 #endif
+
+// In-band key rotation: max wait for the CDM to open the new session
+constexpr std::chrono::seconds RENEWAL_SESSION_WAIT{10};
+constexpr std::chrono::milliseconds RENEWAL_SESSION_WAIT_STEP{100};
+// Open sessions, the current one and the replaced ones. The keys of the replaced ones can be
+// still needed by the samples buffered in the decoder, or by another stream that shares the
+// decrypter and is in an older crypto period
+constexpr size_t MAX_SESSIONS = 5;
+// Max session messages kept while a session is being opened
+constexpr size_t MAX_OPENING_MESSAGES = 4;
+
+// The CDM adapter keeps the pending session promises by their ID, the decrypters of the
+// streams share the adapter and can open sessions at the same time, so the IDs must be unique
+std::atomic<uint32_t> g_promiseId{1};
+
+// \brief Get the Data field of a PSSH box
+std::vector<uint8_t> GetPsshData(const std::vector<uint8_t>& pssh)
+{
+  DRM::PSSH parser;
+  return parser.Parse(pssh) ? parser.GetInitData() : std::vector<uint8_t>{};
+}
 
 cdm::StreamType ToCdmStreamType(DRM::DRMMediaType stream_type)
 {
@@ -50,25 +74,15 @@ cdm::StreamType ToCdmStreamType(DRM::DRMMediaType stream_type)
 }
 } // unnamed namespace
 
-void CWVCencSingleSampleDecrypter::SetSession(const std::string sessionId,
-                                              const uint8_t* data,
-                                              const size_t dataSize)
-{
-  std::lock_guard<std::mutex> lock(m_renewalLock);
-
-  m_strSession = sessionId;
-  m_challenge.SetData(data, static_cast<AP4_Size>(dataSize));
-  LOG::LogF(LOGDEBUG, "Opened widevine session ID: %s", m_strSession.c_str());
-}
-
 CWVCencSingleSampleDecrypter::CWVCencSingleSampleDecrypter(
     IWVCdmAdapter<media::CdmAdapter>* cdmAdapter,
     const std::vector<uint8_t>& defaultKeyId,
     CryptoMode cryptoMode)
   : m_cdmAdapter(cdmAdapter),
-    m_promiseId(1),
-    m_defaultKeyId(defaultKeyId),
     m_isDrained(true),
+    m_defaultKeyId(defaultKeyId),
+    m_keyRequests(defaultKeyId,
+                  [this](const std::vector<uint8_t>& keyId) { return GetKeyStatusLocked(keyId); }),
     m_EncryptionMode(cryptoMode)
 {
   SetParentIsOwner(false);
@@ -82,11 +96,20 @@ CWVCencSingleSampleDecrypter::~CWVCencSingleSampleDecrypter()
   // since it is used wrapped in a shared_ptr the destructor will be called only
   // when the last stream "session" will be deleted, and so it can close the CDM session.
 
-  // Detach first, it waits for a notification in progress: the CDM timers of the other sessions
-  // are still running, their notifications must not find the session ID while it is cleared
-  m_cdmAdapter->DetachObserver(this);
+  // Stop the in-band renewal worker first. A license HTTP request in progress is not
+  // interrupted, the join waits for its end
+  {
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    m_isStopping = true;
+  }
+  m_requestsCv.notify_all();
+  if (m_renewalThread.joinable())
+    m_renewalThread.join();
 
-  CloseSessionId();
+  while (const SessionPtr session = GetCurrentSession())
+    CloseSession(session);
+
+  m_cdmAdapter->DetachObserver(this);
 }
 
 SResult CWVCencSingleSampleDecrypter::CreateSession(const std::vector<uint8_t>& pssh,
@@ -106,58 +129,133 @@ SResult CWVCencSingleSampleDecrypter::CreateSession(const std::vector<uint8_t>& 
     return SResult::Error(GUI::GetLocalizedString(30303));
   }
 
-  m_pssh = pssh;
-
   if (CSrvBroker::GetSettings().IsDebugLicense())
   {
     std::string debugFilePath = FILESYS::PathCombine(m_cdmAdapter->GetLibraryPath(),
                                                      "EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED.init");
-    UTILS::FILESYS::SaveFile(debugFilePath, {m_pssh.cbegin(), m_pssh.cend()}, true);
+    UTILS::FILESYS::SaveFile(debugFilePath, {pssh.cbegin(), pssh.cend()}, true);
   }
 
-  const uint32_t pid = m_promiseId++;
+  std::lock_guard<std::mutex> action(m_sessionActionLock);
 
-  // prepare the promise before calling into CDM
-  std::future<std::string> sessionFut = m_cdmAdapter->GetCDM()->PrepareSessionFuture(pid);
-
-  m_cdmAdapter->GetCDM()->CreateSessionAndGenerateRequest(pid, cdm::SessionType::kTemporary,
-                                                          cdm::InitDataType::kCenc, m_pssh.data(),
-                                                          static_cast<uint32_t>(m_pssh.size()));
-
-  // block until CDM resolves or rejects the promise
-  try
+  std::vector<uint8_t> defaultKeyId;
   {
-    m_strSession = sessionFut.get(); // throws if CDM rejected
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    defaultKeyId = m_defaultKeyId;
   }
-  catch (const std::exception& e)
-  {
-    LOG::LogF(LOGERROR, "Session creation failed: %s", e.what());
+
+  const SessionPtr session = OpenSession(pssh, defaultKeyId, std::nullopt);
+  if (!session)
     return SResult::Error(GUI::GetLocalizedString(30303));
-  }
 
-  if (m_strSession.empty())
   {
-    LOG::LogF(LOGERROR, "No session ID available");
-    return SResult::Error(GUI::GetLocalizedString(30303));
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    m_openingSession.reset();
+    m_sessions.emplace_back(session);
+    m_keyRequests.SetInitialPssh(GetPsshData(pssh), std::chrono::steady_clock::now());
   }
 
   if (skipSessionMessage)
     return SResult::Ok();
 
   //! @todo: this loop is not so clear
-  while (m_challenge.GetDataSize() > 0 && SendSessionMessage())
+  while (HasChallenge(session) && SendSessionMessage(session))
     ;
 
   return SResult::Ok();
+}
+
+CWVCencSingleSampleDecrypter::SessionPtr CWVCencSingleSampleDecrypter::OpenSession(
+    const std::vector<uint8_t>& pssh,
+    const std::vector<uint8_t>& keyId,
+    std::optional<std::chrono::seconds> timeout)
+{
+  const uint32_t pid = g_promiseId++;
+
+  // prepare the promise before calling into CDM
+  std::future<std::string> sessionFut = m_cdmAdapter->GetCDM()->PrepareSessionFuture(pid);
+
+  {
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    m_isOpeningSession = true;
+  }
+
+  m_cdmAdapter->GetCDM()->CreateSessionAndGenerateRequest(pid, cdm::SessionType::kTemporary,
+                                                          cdm::InitDataType::kCenc, pssh.data(),
+                                                          static_cast<uint32_t>(pssh.size()));
+
+  std::string sessionId;
+  try
+  {
+    // block until CDM resolves or rejects the promise. The Widevine CDM does it inside the call
+    // above, the timeout is only a safeguard against a CDM that does not
+    if (timeout.has_value())
+    {
+      const auto deadline = std::chrono::steady_clock::now() + *timeout;
+      while (sessionFut.wait_for(RENEWAL_SESSION_WAIT_STEP) != std::future_status::ready)
+      {
+        if (m_isStopping || std::chrono::steady_clock::now() >= deadline)
+          throw std::runtime_error("no answer from the CDM");
+      }
+    }
+    sessionId = sessionFut.get(); // throws if CDM rejected
+    if (sessionId.empty())
+      LOG::LogF(LOGERROR, "No session ID available");
+  }
+  catch (const std::exception& e)
+  {
+    LOG::LogF(LOGERROR, "Session creation failed: %s", e.what());
+  }
+
+  SessionPtr session;
+  std::lock_guard<std::mutex> lock(m_stateLock);
+  if (!sessionId.empty())
+  {
+    session = std::make_shared<CdmSession>();
+    session->id = sessionId;
+    session->pssh = pssh;
+    session->keyId = keyId;
+    for (const auto& [msgSessionId, data] : m_openingMessages)
+    {
+      if (msgSessionId == sessionId)
+        session->challenge = data;
+    }
+    LOG::LogF(LOGDEBUG, "Opened widevine session ID: %s", sessionId.c_str());
+  }
+  m_openingSession = session;
+  m_isOpeningSession = false;
+  m_openingMessages.clear();
+  return session;
 }
 
 void CWVCencSingleSampleDecrypter::GetCapabilities(const std::vector<uint8_t>& keyId,
                                                    Capabilities& caps,
                                                    DRMMediaType mediaType)
 {
-  caps = {0, m_hdcpVersion, m_hdcpLimit};
+  std::vector<uint8_t> firstKid;
+  bool hasSession{false};
+  {
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    caps = {0, m_hdcpVersion, m_hdcpLimit};
+    if (!caps.hdcpLimit)
+      caps.hdcpLimit = m_resolutionLimit;
+    hasSession = !m_sessions.empty();
+    // The most recent usable key, otherwise the most recent one
+    bool isUsable{false};
+    for (auto session = m_sessions.crbegin(); session != m_sessions.crend() && !isUsable; ++session)
+    {
+      for (const DRM::KeyInfo& key : (*session)->keys)
+      {
+        isUsable = key.status == DRM::KeyStatus::USABLE;
+        if (isUsable || firstKid.empty())
+          firstKid = key.kid;
+        if (isUsable)
+          break;
+      }
+    }
+  }
 
-  if (m_strSession.empty())
+  if (!hasSession)
   {
     LOG::LogF(LOGDEBUG, "Session empty");
     caps.flags = Capabilities::INVALID_STATUS;
@@ -166,15 +264,12 @@ void CWVCencSingleSampleDecrypter::GetCapabilities(const std::vector<uint8_t>& k
 
   caps.flags = Capabilities::SUPPORTS_DECODING;
 
-  if (m_keys.empty())
+  if (firstKid.empty())
   {
     LOG::LogF(LOGDEBUG, "Keys empty");
     caps.flags = Capabilities::INVALID_STATUS;
     return;
   }
-
-  if (!caps.hdcpLimit)
-    caps.hdcpLimit = m_resolutionLimit;
 
 #ifdef TARGET_WEBOS
   LOG::LogF(LOGDEBUG, "Overriding settings to: SECURE_PATH | ANNEXB_REQUIRED | SECURE_DECODER");
@@ -188,7 +283,7 @@ void CWVCencSingleSampleDecrypter::GetCapabilities(const std::vector<uint8_t>& k
   {
     const AP4_UI32 poolId = AddPool();
     FINFO* fragInfo = GetPool(poolId);
-    fragInfo->m_key = keyId.empty() ? m_keys.front().kid : keyId;
+    fragInfo->m_key = keyId.empty() ? firstKid : keyId;
     fragInfo->m_cryptoInfo.m_mode = m_EncryptionMode;
 
     AP4_DataBuffer in;
@@ -205,7 +300,7 @@ void CWVCencSingleSampleDecrypter::GetCapabilities(const std::vector<uint8_t>& k
       encryptedBytes[0] = 12;
       clearBytes[0] = 0;
 
-      // Ignore callbacks to OnKeyStatusChangeNotify when testing capabilities,
+      // Ignore the unusable keys reported to OnKeyStatusChangeNotify when testing capabilities,
       // when the decryption fails CDM trigger a key status change with keys as unusable but this is expected
       m_isTestingCapabilities = true;
 
@@ -220,16 +315,17 @@ void CWVCencSingleSampleDecrypter::GetCapabilities(const std::vector<uint8_t>& k
         LOG::LogF(LOGDEBUG, "Single decrypt possible");
         caps.flags |= Capabilities::SINGLE_DECRYPT;
         caps.hdcpVersion = DRM::HDCP_V_MAX;
+        // The decryption can have renewed the license, with another limit
+        std::lock_guard<std::mutex> lock(m_stateLock);
         caps.hdcpLimit = m_resolutionLimit;
       }
-
-      m_isTestingCapabilities = false;
     }
     catch (const std::exception& e)
     {
       LOG::LogF(LOGDEBUG, "Decrypt error, assuming secure path: %s", e.what());
       caps.flags |= (Capabilities::SECURE_PATH | Capabilities::ANNEXB_REQUIRED);
     }
+    m_isTestingCapabilities = false;
     RemovePool(poolId);
   }
   else
@@ -241,54 +337,153 @@ void CWVCencSingleSampleDecrypter::GetCapabilities(const std::vector<uint8_t>& k
 
 std::string CWVCencSingleSampleDecrypter::GetSessionId()
 {
-  return m_strSession;
+  const SessionPtr session = GetCurrentSession();
+  return session ? session->id : "";
 }
 
-void CWVCencSingleSampleDecrypter::CloseSessionId()
+CWVCencSingleSampleDecrypter::SessionPtr CWVCencSingleSampleDecrypter::GetCurrentSession()
 {
-  if (!m_strSession.empty())
-  {
-    LOG::LogF(LOGDEBUG, "Closing widevine session ID: %s", m_strSession.c_str());
-    m_cdmAdapter->GetCDM()->CloseSession(++m_promiseId, m_strSession.data(),
-                                         static_cast<uint32_t>(m_strSession.size()));
+  std::lock_guard<std::mutex> lock(m_stateLock);
+  return m_sessions.empty() ? nullptr : m_sessions.back();
+}
 
-    LOG::LogF(LOGDEBUG, "Widevine session ID %s closed", m_strSession.c_str());
-    m_strSession.clear();
+CWVCencSingleSampleDecrypter::SessionPtr CWVCencSingleSampleDecrypter::FindSessionLocked(
+    const std::string& sessionId) const
+{
+  if (m_openingSession && m_openingSession->id == sessionId)
+    return m_openingSession;
+
+  auto it = std::find_if(m_sessions.cbegin(), m_sessions.cend(),
+                         [&sessionId](const SessionPtr& item) { return item->id == sessionId; });
+  return it == m_sessions.cend() ? nullptr : *it;
+}
+
+DRM::KeyStatus CWVCencSingleSampleDecrypter::GetKeyStatusLocked(
+    const std::vector<uint8_t>& keyId) const
+{
+  // More sessions can have the key, the newest one has the current status
+  auto findKey = [&keyId](const CdmSession& session) -> const DRM::KeyInfo*
+  {
+    auto it = std::find_if(session.keys.cbegin(), session.keys.cend(),
+                           [&keyId](const DRM::KeyInfo& key) { return key.kid == keyId; });
+    return it == session.keys.cend() ? nullptr : &*it;
+  };
+
+  if (m_openingSession)
+  {
+    if (const DRM::KeyInfo* key = findKey(*m_openingSession))
+      return key->status;
   }
+  for (auto session = m_sessions.crbegin(); session != m_sessions.crend(); ++session)
+  {
+    if (const DRM::KeyInfo* key = findKey(**session))
+      return key->status;
+  }
+  return DRM::KeyStatus::UNKNOWN;
+}
+
+void CWVCencSingleSampleDecrypter::CloseSession(const SessionPtr& session)
+{
+  {
+    // Its keys are dropped with it. If the playback goes back to them (seek backwards)
+    // the license is requested again
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    if (m_openingSession == session)
+      m_openingSession.reset();
+    auto it = std::find(m_sessions.begin(), m_sessions.end(), session);
+    if (it != m_sessions.end())
+    {
+      m_sessions.erase(it);
+      m_keyRequests.ForgetPssh(GetPsshData(session->pssh));
+    }
+    m_keyRequests.OnKeysChanged(); // A reader can be waiting for one of them
+  }
+
+  LOG::LogF(LOGDEBUG, "Closing widevine session ID: %s", session->id.c_str());
+  m_cdmAdapter->GetCDM()->CloseSession(g_promiseId++, session->id.data(),
+                                       static_cast<uint32_t>(session->id.size()));
+  LOG::LogF(LOGDEBUG, "Widevine session ID %s closed", session->id.c_str());
 }
 
 AP4_DataBuffer CWVCencSingleSampleDecrypter::GetChallengeData()
 {
-  return m_challenge;
+  AP4_DataBuffer data;
+  std::lock_guard<std::mutex> lock(m_stateLock);
+  if (!m_sessions.empty() && !m_sessions.back()->challenge.empty())
+  {
+    const std::vector<uint8_t>& challenge = m_sessions.back()->challenge;
+    data.SetData(challenge.data(), static_cast<AP4_Size>(challenge.size()));
+  }
+  return data;
 }
 
 void CWVCencSingleSampleDecrypter::CheckLicenseRenewal()
 {
+  // Called before every decrypt, by the audio and the video decoding threads.
+  // Only try the lock: while another thread makes a license request, skip this round,
+  // blocking would stall the decoding for the whole license HTTP round-trip
+  std::unique_lock<std::mutex> action(m_sessionActionLock, std::try_to_lock);
+  if (!action.owns_lock())
+    return;
+
+  // The CDM can ask to renew the license of any open session. The replaced ones come first,
+  // each message of them is sent once and so they cannot delay the current session
+  SessionPtr session;
+  std::vector<uint8_t> challenge;
+  bool isCurrent{false};
   {
-    std::lock_guard<std::mutex> lock(m_renewalLock);
-    if (!m_challenge.GetDataSize())
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    auto it = std::find_if(m_sessions.cbegin(), m_sessions.cend(),
+                           [](const SessionPtr& item) { return !item->challenge.empty(); });
+    if (it == m_sessions.cend())
       return;
+    session = *it;
+    challenge = session->challenge;
+    isCurrent = session == m_sessions.back();
   }
-  SendSessionMessage();
+
+  if (!SendSessionMessage(session) && !isCurrent)
+  {
+    // The server can refuse to renew an old key. Trying again before every decrypt would
+    // stall the playback of the current key, the CDM sends another message if it needs to
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    if (session->challenge == challenge)
+      session->challenge.clear();
+  }
 }
 
-bool CWVCencSingleSampleDecrypter::SendSessionMessage()
+bool CWVCencSingleSampleDecrypter::HasChallenge(const SessionPtr& session)
 {
+  std::lock_guard<std::mutex> lock(m_stateLock);
+  return !session->challenge.empty();
+}
+
+bool CWVCencSingleSampleDecrypter::SendSessionMessage(const SessionPtr& session)
+{
+  // The CDM callbacks can set a new challenge meanwhile, work on a copy.
+  // The ID and the PSSH of the session never change
+  std::vector<uint8_t> challenge;
+  std::vector<uint8_t> keyId;
+  int hdcpLimit{0};
+  uint16_t hdcpVersion{0};
+  {
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    challenge = session->challenge;
+    keyId = session->keyId;
+    hdcpLimit = m_hdcpLimit;
+    hdcpVersion = m_hdcpVersion;
+  }
+
   if (CSrvBroker::GetSettings().IsDebugLicense())
   {
     std::string debugFilePath = FILESYS::PathCombine(
         m_cdmAdapter->GetLibraryPath(), "EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED.challenge");
-    std::string data{reinterpret_cast<const char*>(m_challenge.GetData()),
-                     m_challenge.GetDataSize()};
+    std::string data{challenge.cbegin(), challenge.cend()};
     UTILS::FILESYS::SaveFile(debugFilePath, data, true);
   }
 
   const DRM::Config drmCfg = m_cdmAdapter->GetConfig();
   const DRM::Config::License& licConfig = drmCfg.license;
-  //! @todo: cleanup this var
-  std::vector<uint8_t> challenge(reinterpret_cast<const uint8_t*>(m_challenge.GetData()),
-                                 reinterpret_cast<const uint8_t*>(m_challenge.GetData()) +
-                                     m_challenge.GetDataSize());
   std::string reqData;
 
   if (!licConfig.isHttpGetRequest) // Make HTTP POST request
@@ -308,7 +503,7 @@ bool CWVCencSingleSampleDecrypter::SendSessionMessage()
       // Here we provide a built-in way to customize the license data to be sent, this avoid force add-ons to integrate
       // an HTTP server proxy to manage the license data request/response, and so use Kodi properties to set wrappers.
       if (m_cdmAdapter->GetKeySystem() == DRM::KS_WIDEVINE &&
-          !DRM::WvWrapLicense(reqData, challenge, m_strSession, m_defaultKeyId, m_pssh,
+          !DRM::WvWrapLicense(reqData, challenge, session->id, keyId, session->pssh,
                               licConfig.wrapper, drmCfg.isNewConfig))
       {
         return false;
@@ -350,15 +545,21 @@ bool CWVCencSingleSampleDecrypter::SendSessionMessage()
   if (m_cdmAdapter->GetKeySystem() == DRM::KS_WIDEVINE)
   {
     // Force limit playable streams resolutions
+    std::lock_guard<std::mutex> lock(m_stateLock);
     m_resolutionLimit = DRM::ParseXLimitVideoHeader(resLimit);
   }
 
   // The first request could be the license certificate request
   // this request is done by sending a challenge of 2 bytes, 0x08 0x04 (CAQ=)
   //! @todo: compare data not only by size but also by bytes
-  const bool isCertRequest =
-      m_challenge.GetDataSize() == 2 && respContentType == "application/octet-stream";
-  m_challenge.SetDataSize(0);
+  const bool isCertChallenge = challenge.size() == 2;
+  const bool isCertRequest = isCertChallenge && respContentType == "application/octet-stream";
+  {
+    // The CDM can have set a new challenge (e.g. a renewal retry) during the request, keep it
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    if (session->challenge == challenge)
+      session->challenge.clear();
+  }
 
   // Unwrap license response
   if (!licConfig.unwrapper.empty() && m_cdmAdapter->GetKeySystem() == DRM::KS_WIDEVINE)
@@ -368,9 +569,14 @@ bool CWVCencSingleSampleDecrypter::SendSessionMessage()
     // Here we provide a built-in way to unwrap the license data received, this avoid force add-ons to integrate
     // a HTTP server proxy to manage the license data request/response, and so use Kodi properties to set wrappers.
     if (!DRM::WvUnwrapLicense(licConfig.unwrapper, licConfig.unwrapperParams, respContentType,
-                              respData, unwrappedData, m_hdcpLimit, m_hdcpVersion))
+                              respData, unwrappedData, hdcpLimit, hdcpVersion))
     {
       return false;
+    }
+    {
+      std::lock_guard<std::mutex> lock(m_stateLock);
+      m_hdcpLimit = hdcpLimit;
+      m_hdcpVersion = hdcpVersion;
     }
     respData = unwrappedData;
   }
@@ -388,70 +594,77 @@ bool CWVCencSingleSampleDecrypter::SendSessionMessage()
   }
 
   m_cdmAdapter->GetCDM()->UpdateSession(
-      ++m_promiseId, m_strSession.data(), static_cast<uint32_t>(m_strSession.size()),
+      g_promiseId++, session->id.data(), static_cast<uint32_t>(session->id.size()),
       reinterpret_cast<const uint8_t*>(respData.c_str()), static_cast<uint32_t>(respData.size()));
 
-  if (m_keys.empty())
+  bool isOpening;
   {
-    LOG::LogF(LOGERROR, "License update not successful (no keys)");
-    CloseSessionId();
-    return false;
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    if (!session->keys.empty())
+    {
+      LOG::Log(LOGDEBUG, "License update successful");
+      return true;
+    }
+    // After the service certificate, the CDM makes the license request
+    if (isCertChallenge && !session->challenge.empty())
+      return true;
+    isOpening = session == m_openingSession;
   }
 
-  LOG::Log(LOGDEBUG, "License update successful");
-  return true;
+  LOG::LogF(LOGERROR, "License update not successful (no keys)");
+  if (!isOpening) // Otherwise closed by who is opening it
+    CloseSession(session);
+  return false;
 }
 
 void CWVCencSingleSampleDecrypter::OnNotify(const CdmMessage& message)
 {
-  if (!m_strSession.empty() && m_strSession != message.sessionId)
+  if (message.type != CdmMessageType::SESSION_MESSAGE)
     return;
 
-  if (message.type == CdmMessageType::SESSION_MESSAGE)
-  {
-    SetSession(message.sessionId, message.data.data(), message.data.size());
-  }
+  std::lock_guard<std::mutex> lock(m_stateLock);
+  const SessionPtr session = FindSessionLocked(message.sessionId);
+  if (session)
+    session->challenge = message.data;
+  else if (m_isOpeningSession && m_openingMessages.size() < MAX_OPENING_MESSAGES)
+    m_openingMessages.emplace_back(message.sessionId, message.data);
 }
 
 void CWVCencSingleSampleDecrypter::OnKeyStatusChangeNotify(const std::string& sessionId, const std::vector<DRM::KeyInfo>& keysInfo)
 {
-  if (m_isTestingCapabilities)
-    return;
-
-  if (!m_strSession.empty() && m_strSession != sessionId)
-    return;
-
   // Updates the local status of session keys
   //! @todo: this code does not check keys that are no longer listed in the session, should to be removed
+  std::lock_guard<std::mutex> lock(m_stateLock);
+  const SessionPtr session = FindSessionLocked(sessionId);
+  if (!session)
+    return;
 
   for (const DRM::KeyInfo& keyInfo : keysInfo)
   {
+    if (m_isTestingCapabilities && keyInfo.status != DRM::KeyStatus::USABLE)
+      continue;
+
     LOG::Log(LOGDEBUG, "OnKeyStatusChangeNotify: KID %s, status %s",
              STRING::ToHexadecimal(keyInfo.kid).c_str(), KeyStatusToStr(keyInfo.status));
 
-    auto keyFound = std::find(m_keys.begin(), m_keys.end(), keyInfo);
-    if (keyFound != m_keys.end())
+    auto keyFound = std::find(session->keys.begin(), session->keys.end(), keyInfo);
+    if (keyFound != session->keys.end())
       *keyFound = keyInfo; // update properties
     else
-      m_keys.emplace_back(keyInfo);
+      session->keys.emplace_back(keyInfo);
   }
+  m_keyRequests.OnKeysChanged();
 }
 
 bool CWVCencSingleSampleDecrypter::HasKeyId(const std::vector<uint8_t>& keyid)
 {
-  if (!keyid.empty())
-  {
-    for (const DRM::KeyInfo& key : m_keys)
-    {
-      if (key.kid == keyid &&
-          (key.status == DRM::KeyStatus::USABLE || key.status == DRM::KeyStatus::USABLE_IN_FUTURE ||
-           key.status == DRM::KeyStatus::PENDING))
-      {
-        return true;
-      }
-    }
-  }
-  return false;
+  if (keyid.empty())
+    return false;
+
+  std::lock_guard<std::mutex> lock(m_stateLock);
+  const DRM::KeyStatus status = GetKeyStatusLocked(keyid);
+  return status == DRM::KeyStatus::USABLE || status == DRM::KeyStatus::USABLE_IN_FUTURE ||
+         status == DRM::KeyStatus::PENDING;
 }
 
 AP4_Result CWVCencSingleSampleDecrypter::SetFragmentInfo(AP4_UI32 poolId,
@@ -601,6 +814,13 @@ AP4_Result CWVCencSingleSampleDecrypter::DecryptSampleData(AP4_UI32 poolId,
     {
       LOG::LogF(LOGERROR, "Nalu length size > 4 not supported");
       return AP4_ERROR_NOT_SUPPORTED;
+    }
+
+    // The prefix of an encrypted sample has a fixed size, its reader expects a 16 byte KID
+    if (iv && fragInfo.m_key.size() != 16)
+    {
+      LOG::LogF(LOGDEBUG, "No Key");
+      return AP4_ERROR_INVALID_PARAMETERS;
     }
 
     AP4_DataBuffer payload;
@@ -1023,6 +1243,15 @@ VIDEOCODEC_RETVAL CWVCencSingleSampleDecrypter::DecryptAndDecodeVideo(
   }
   else if (status == cdm::Status::kNoKey)
   {
+    // In-band key rotation: the license of the key is being requested. This only avoids
+    // the error log, the packet is dropped anyway
+    {
+      std::lock_guard<std::mutex> lock(m_stateLock);
+      if (m_keyRequests.IsKeyPending(
+              {inputBuffer.key_id, inputBuffer.key_id + inputBuffer.key_id_size}))
+        return VC_NONE;
+    }
+
     LOG::LogF(LOGERROR, "Returned CDM status \"kNoKey\" for KID: %s",
               STRING::ToHexadecimal(inputBuffer.key_id, inputBuffer.key_id_size).c_str());
     return VC_EOF;
@@ -1083,7 +1312,11 @@ void CWVCencSingleSampleDecrypter::ResetVideo()
 
 void CWVCencSingleSampleDecrypter::SetDefaultKeyId(const std::vector<uint8_t>& keyId)
 {
+  std::lock_guard<std::mutex> lock(m_stateLock);
   m_defaultKeyId = keyId;
+  m_keyRequests.SetDefaultKeyId(keyId);
+  if (!m_sessions.empty())
+    m_sessions.back()->keyId = keyId;
 }
 
 void CWVCencSingleSampleDecrypter::AddKeyId(const std::vector<uint8_t>& keyId)
@@ -1092,8 +1325,153 @@ void CWVCencSingleSampleDecrypter::AddKeyId(const std::vector<uint8_t>& keyId)
   key.kid = keyId;
   key.status = DRM::KeyStatus::USABLE;
 
-  if (std::find(m_keys.begin(), m_keys.end(), key) == m_keys.end())
+  std::lock_guard<std::mutex> lock(m_stateLock);
+  if (m_sessions.empty())
+    return;
+  std::vector<DRM::KeyInfo>& keys = m_sessions.back()->keys;
+  if (std::find(keys.begin(), keys.end(), key) == keys.end())
+    keys.push_back(key);
+}
+
+void CWVCencSingleSampleDecrypter::OnFragmentDrmInfo(
+    const std::vector<uint8_t>& keyId,
+    bool isSeigKid,
+    const std::vector<std::vector<uint8_t>>& psshList)
+{
   {
-    m_keys.push_back(key);
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    const auto now = std::chrono::steady_clock::now();
+    if (!m_keyRequests.AddFragment(keyId, isSeigKid, psshList, now))
+      return;
+
+    if (!StartRenewalThreadLocked())
+    {
+      m_keyRequests.CancelRequests(now);
+      return;
+    }
   }
+  m_requestsCv.notify_one();
+}
+
+std::shared_future<void> CWVCencSingleSampleDecrypter::GetPendingKey(
+    const std::vector<uint8_t>& keyId)
+{
+  std::lock_guard<std::mutex> lock(m_stateLock);
+  return m_keyRequests.GetPendingKey(keyId);
+}
+
+bool CWVCencSingleSampleDecrypter::StartRenewalThreadLocked()
+{
+  // Started with the first request, it runs until the destructor joins it
+  if (m_renewalThread.joinable())
+    return true;
+
+  try
+  {
+    m_renewalThread = std::thread(&CWVCencSingleSampleDecrypter::RenewalThreadLoop, this);
+  }
+  catch (const std::system_error& e)
+  {
+    LOG::LogF(LOGERROR, "Cannot start the license renewal thread: %s", e.what());
+    return false;
+  }
+  return true;
+}
+
+void CWVCencSingleSampleDecrypter::RenewalThreadLoop()
+{
+  std::unique_lock<std::mutex> lock(m_stateLock);
+  while (!m_isStopping)
+  {
+    const auto request = m_keyRequests.TakeRequest(std::chrono::steady_clock::now());
+    if (request.has_value())
+    {
+      lock.unlock();
+      const bool isSuccess = RenewSession(*request);
+      lock.lock();
+      m_keyRequests.FinishRequest(request->psshData, isSuccess, std::chrono::steady_clock::now());
+    }
+    else if (const auto nextTime = m_keyRequests.GetNextRequestTime())
+      m_requestsCv.wait_until(lock, *nextTime);
+    else
+      m_requestsCv.wait(lock);
+  }
+}
+
+bool CWVCencSingleSampleDecrypter::IsRenewedLocked(const CdmSession& session,
+                                                   const CWVKeyRequests::Request& request) const
+{
+  // On an early request the key of the fragment can be of another session,
+  // the license brings the key of the next crypto period
+  return std::any_of(session.keys.cbegin(), session.keys.cend(),
+                     [](const DRM::KeyInfo& key) { return DRM::IsKeyGranted(key.status); }) &&
+         (!request.isKeyExpected || DRM::IsKeyGranted(GetKeyStatusLocked(request.keyId)));
+}
+
+bool CWVCencSingleSampleDecrypter::RenewSession(const CWVKeyRequests::Request& request)
+{
+  const std::string kidHex = STRING::ToHexadecimal(request.keyId);
+  const std::vector<uint8_t> pssh = DRM::PSSH::Make(DRM::ID_WIDEVINE, {}, request.psshData);
+  if (pssh.size() < 4 || pssh.size() > 4096)
+  {
+    LOG::LogF(LOGERROR, "Unexpected PSSH size (%zu) for KID %s", pssh.size(), kidHex.c_str());
+    return false;
+  }
+
+  LOG::LogF(LOGDEBUG, "Requesting the license for KID %s (attempt %d)", kidHex.c_str(),
+            request.attempt);
+
+  // The automatic license renewal of the open sessions (CheckLicenseRenewal) skips
+  // its turn meanwhile
+  std::lock_guard<std::mutex> action(m_sessionActionLock);
+
+  const SessionPtr session = OpenSession(pssh, request.keyId, RENEWAL_SESSION_WAIT);
+  if (!session)
+    return false;
+
+  // Same loop as CreateSession, the first request can be the service certificate request
+  while (!m_isStopping && HasChallenge(session) && SendSessionMessage(session))
+    ;
+
+  bool isRenewed{false};
+  SessionPtr oldSession;
+  {
+    // The CDM has reported the keys inside the license update call
+    std::lock_guard<std::mutex> lock(m_stateLock);
+    isRenewed = !m_isStopping && IsRenewedLocked(*session, request);
+    if (isRenewed)
+    {
+      m_openingSession.reset();
+      if (m_sessions.size() >= MAX_SESSIONS)
+      {
+        // Close the oldest one, but not when it has the key of the fragment. The first session
+        // is never closed: it has the default key, that can be used by another stream that
+        // shares the decrypter without key rotation and so never requests it again
+        auto it = std::find_if(m_sessions.cbegin() + 1, m_sessions.cend(),
+                               [&request](const SessionPtr& item)
+                               {
+                                 return std::none_of(item->keys.cbegin(), item->keys.cend(),
+                                                     [&request](const DRM::KeyInfo& key)
+                                                     { return key.kid == request.fragmentKeyId; });
+                               });
+        oldSession = it == m_sessions.cend() ? m_sessions[1] : *it;
+      }
+      m_sessions.emplace_back(session);
+    }
+  }
+
+  if (!isRenewed)
+  {
+    if (!m_isStopping)
+      LOG::LogF(LOGERROR, "No usable key in the license for KID %s", kidHex.c_str());
+    CloseSession(session);
+    return false;
+  }
+
+  if (oldSession)
+    CloseSession(oldSession);
+
+  LOG::LogF(LOGDEBUG, "License received for KID %s, session ID: %s", kidHex.c_str(),
+            session->id.c_str());
+  return true;
 }

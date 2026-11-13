@@ -824,7 +824,8 @@ bool SESSION::CSession::GetNextSample(ISampleReader*& sampleReader)
       // DemuxRead() - here we wait until the deadline, so a slow read (e.g. software
       // decryption) is handed over as soon as it finishes, and if ReadSample has still
       // not finished will return "true" to feed an empty packet
-      if (streamReader->IsReadSampleAsyncWorking(waitDeadline))
+      if (streamReader->IsReadSampleAsyncWorking(waitDeadline) ||
+          streamReader->IsWaitingForKey(waitDeadline))
       {
         waiting = stream.get();
         break;
@@ -833,6 +834,12 @@ bool SESSION::CSession::GetNextSample(ISampleReader*& sampleReader)
       {
         if (AP4_SUCCEEDED(streamReader->Start()) && streamReader->IsReady())
         {
+          // The first sample, just read, can have to wait for its key
+          if (streamReader->IsWaitingForKey(waitDeadline))
+          {
+            waiting = stream.get();
+            break;
+          }
           if (!res || streamReader->DTSorPTSManifest() < res->GetReader()->DTSorPTSManifest())
           {
             if (stream->m_adStream.OnSampleRequested())

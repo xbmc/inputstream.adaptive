@@ -4,6 +4,7 @@ set(SOURCES
   CdmFixedBuffer.cpp
   WVDecrypter.cpp
   CdmTypeConversion.cpp
+  WVKeyRequests.cpp
 )
 
 set(HEADERS
@@ -12,6 +13,7 @@ set(HEADERS
   CdmFixedBuffer.h
   WVDecrypter.h
   CdmTypeConversion.h
+  WVKeyRequests.h
 )
 
 add_dir_sources(SOURCES HEADERS)
