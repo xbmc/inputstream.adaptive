@@ -96,6 +96,7 @@ SResult CClearKeyCencSingleSampleDecrypter::CreateSession(const std::vector<uint
     // Currently HLS manifest only support this
     // the initData should contain only the key
     m_kidPairs.emplace(m_defaultKeyId, pssh);
+    m_isManifestKey = true;
   }
 
   InitDecrypter();
@@ -147,14 +148,18 @@ AP4_Result CClearKeyCencSingleSampleDecrypter::SetFragmentInfo(
   PINFO& pInfo = m_pool[poolId];
   FINFO& fInfo = pInfo.fInfo;
 
+  // The KID can be of the SEIG sample group of the fragment, a key provided by the manifest
+  // has no KID of its own, it is stored with the default KID and used for all the fragments
+  const std::vector<uint8_t>& kid = m_isManifestKey ? m_defaultKeyId : keyId;
+
   // Compare the encryption info from the previous fragment to see if it has been changed,
   // if so, the decrypter will have to be recreated
-  pInfo.isChanged = fInfo.kid != keyId || fInfo.cryptoInfo.m_mode != cryptoInfo.m_mode ||
+  pInfo.isChanged = fInfo.kid != kid || fInfo.cryptoInfo.m_mode != cryptoInfo.m_mode ||
                     fInfo.cryptoInfo.m_cryptBlocks != cryptoInfo.m_cryptBlocks ||
                     fInfo.cryptoInfo.m_skipBlocks != cryptoInfo.m_skipBlocks;
 
   // Update with the current fragment info
-  fInfo.kid = keyId;
+  fInfo.kid = kid;
   fInfo.cryptoInfo = cryptoInfo;
 
   return AP4_SUCCESS;
@@ -193,6 +198,8 @@ AP4_Result CClearKeyCencSingleSampleDecrypter::DecryptSampleData(
       // In theory when there is a license server url, could be possible to request new KID/KEY pair
       // making a new HTTP license request e.g. the case of key rotation, but it needs to be tested properly
       LOG::LogF(LOGERROR, "Cannot decrypt data, due to missing KID/KEY from the license data");
+      // Do not decrypt the next fragments with the key of a previous KID
+      decrypter.reset();
       return AP4_ERROR_INVALID_STATE;
     }
 

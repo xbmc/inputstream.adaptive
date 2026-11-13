@@ -38,6 +38,30 @@ constexpr uint8_t MP4_TFRFBOX_UUID[] = {0xd4, 0x80, 0x7e, 0xf2, 0xca, 0x39, 0x46
                                         0x8e, 0x54, 0x26, 0xcb, 0x9e, 0x46, 0xa7, 0x9f};
 
 constexpr AP4_UI32 FMP4_SAMPLE_FORMAT_WVTT = AP4_ATOM_TYPE('w', 'v', 't', 't');
+
+/*!
+ * \brief Get the TRAF of a track from a MOOF, a MOOF can contain the TRAFs of several tracks.
+ * \param moof The MOOF atom
+ * \param trackId The track ID
+ * \return The TRAF of the track, otherwise the first TRAF, nullptr if the MOOF has no TRAF
+ */
+AP4_ContainerAtom* GetTrackTraf(AP4_ContainerAtom* moof, AP4_UI32 trackId)
+{
+  AP4_ContainerAtom* firstTraf{nullptr};
+  AP4_Atom* atom{nullptr};
+  for (unsigned int i = 0; (atom = moof->GetChild(AP4_ATOM_TYPE_TRAF, i)) != nullptr; ++i)
+  {
+    AP4_ContainerAtom* traf = AP4_DYNAMIC_CAST(AP4_ContainerAtom, atom);
+    if (!traf)
+      continue;
+    if (!firstTraf)
+      firstTraf = traf;
+    AP4_TfhdAtom* tfhd = AP4_DYNAMIC_CAST(AP4_TfhdAtom, traf->GetChild(AP4_ATOM_TYPE_TFHD, 0));
+    if (tfhd && tfhd->GetTrackId() == trackId)
+      return traf;
+  }
+  return firstTraf;
+}
 } // unnamed namespace
 
 
@@ -483,6 +507,8 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
                                                 AP4_Position mdat_payload_offset,
                                                 AP4_UI64 mdat_payload_size)
 {
+  m_fragmentKid.clear();
+
   // Clone outside AP4_DYNAMIC_CAST: with AP4_CONFIG_NO_RTTI (set for Android in Ap4Config.h)
   // the macro evaluates its argument twice, which cloned the moof twice and leaked one copy
   // (including its trun and senc atoms) for every fragment.
@@ -574,14 +600,14 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
       AP4_CencSampleInfoTable* sample_table{nullptr};
       AP4_UI32 algorithm_id = 0;
 
-      AP4_ContainerAtom* traf =
-          AP4_DYNAMIC_CAST(AP4_ContainerAtom, moof->GetChild(AP4_ATOM_TYPE_TRAF, 0));
+      // The per-fragment KID and the sample encryption data are of this track
+      AP4_ContainerAtom* traf = GetTrackTraf(moof, m_track->GetId());
 
       if (!traf)
         return AP4_ERROR_INVALID_FORMAT;
 
       ParseMoofPssh(moof);
-      ParseTrafSgpd(traf);
+      ParseTrafSeig(traf);
 
       bool isDefaultProtected{true};
       AP4_ContainerAtom* schi = m_protectedDesc->GetSchemeInfo()->GetSchiAtom();
@@ -648,8 +674,9 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
 SUCCESS:
   if (m_drmSession && m_codecHandler)
   {
-    //! @todo: if the media segment/package provide a different KID, the decrypter should be informed (key rotation)
-    std::vector<uint8_t> kid = DRM::ConvertKidStrToBytes(m_drmSession->kid);
+    // The KID of the SEIG sample group has precedence over the default KID (key rotation)
+    const std::vector<uint8_t> kid =
+        m_fragmentKid.empty() ? DRM::ConvertKidStrToBytes(m_drmSession->kid) : m_fragmentKid;
 
     if (AP4_FAILED(m_drmSession->decrypter->SetFragmentInfo(
             m_poolId, kid, m_codecHandler->m_naluLengthSize, m_codecHandler->m_extraData,
@@ -781,37 +808,29 @@ void CFragmentedSampleReader::ParseTrafTfrf(AP4_UuidAtom* uuidAtom)
   }
 }
 
-void CFragmentedSampleReader::ParseTrafSgpd(AP4_ContainerAtom* traf)
+void CFragmentedSampleReader::ParseTrafSeig(AP4_ContainerAtom* traf)
 {
-  std::vector<BENTO4::CencSeigGroupEntry> seigEntries;
+  bool isPartial{false};
+  std::vector<uint8_t> kid = BENTO4::GetTrafSeigKid(traf, isPartial);
 
-  AP4_Atom* childAtom{nullptr};
-  unsigned int atomIndex{0};
+  // A KID of zeros is a placeholder, the default KID applies
+  if (DRM::IsAllZeroKey(kid))
+    kid.clear();
 
-  while ((childAtom = traf->GetChild(AP4_ATOM_TYPE_SGPD, atomIndex++)) != nullptr)
+  if (isPartial && !m_isSeigPartialWarned)
   {
-    auto sgpdAtom = static_cast<BENTO4::FMP4SgpdAtom*>(childAtom);
-
-    if (sgpdAtom->GetGroupingType() != AP4_ATOM_TYPE('s', 'e', 'i', 'g'))
-      continue;
-
-    seigEntries = sgpdAtom->GetSeigEntries();
-
-    break; // Assume that only a single SGPD can contains SEIG
+    m_isSeigPartialWarned = true;
+    LOG::LogF(LOGWARNING, "The samples of a fragment use multiple KIDs (SEIG sample group), "
+                          "this is not supported, only the first KID is used");
   }
 
-  if (!seigEntries.empty())
+  if (!kid.empty() && kid != m_lastSeigKid)
   {
-    //! @todo: Key rotation feature not implemented
-    LOG::LogF(LOGDEBUG, "Found TRAF/SGPD/SEIG boxes with %zu entries", seigEntries.size());
-    for (auto& entry : seigEntries)
-    {
-      if (entry.isProtected && !entry.keySets.empty())
-      {
-        LOG::LogF(LOGDEBUG, "Protected SEIG box entry have %zu key sets", entry.keySets.size());
-      }
-    }
+    LOG::LogF(LOGDEBUG, "Fragment KID from the SEIG sample group: %s",
+              STRING::ToHexadecimal(kid).c_str());
+    m_lastSeigKid = kid;
   }
+  m_fragmentKid = std::move(kid);
 }
 
 void CFragmentedSampleReader::ParseMoofPssh(AP4_ContainerAtom* moof)
