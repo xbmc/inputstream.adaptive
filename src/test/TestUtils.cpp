@@ -10,6 +10,8 @@
 
 #include "../common/AdaptiveTreeFactory.h"
 #include "../common/SegTemplate.h"
+#include "../decrypters/DrmEngineDefines.h"
+#include "../decrypters/Helpers.h"
 #include "../decrypters/HelperWv.h"
 #include "../utils/Base64Utils.h"
 #include "../utils/Bento4Utils.h"
@@ -794,4 +796,64 @@ TEST_F(UtilsTest, ParseFragmentDrmInfo)
   EXPECT_TRUE(info.kid.empty());
   EXPECT_TRUE(info.psshList.empty());
   EXPECT_TRUE(UTILS::BENTO4::ParseFragmentDrmInfo(nullptr, 1, WIDEVINE_SYSTEM_ID).kid.empty());
+}
+
+TEST_F(UtilsTest, IsAllZeroKey)
+{
+  EXPECT_TRUE(DRM::IsAllZeroKey(MakeKid(0x00)));
+  EXPECT_FALSE(DRM::IsAllZeroKey(MakeKid(0x01)));
+  std::vector<uint8_t> kid = MakeKid(0x00);
+  kid[15] = 0x01;
+  EXPECT_FALSE(DRM::IsAllZeroKey(kid));
+  EXPECT_FALSE(DRM::IsAllZeroKey({}));
+}
+
+TEST_F(UtilsTest, HasPsshKeyId)
+{
+  const std::vector<uint8_t> zeroKid(16, 0);
+  const std::vector<uint8_t> kid(16, 0xAB);
+
+  EXPECT_TRUE(DRM::HasPsshKeyId(DRM::PSSH::Make(COMMON_SYSTEM_ID, {kid}, {}, 1)));
+  EXPECT_TRUE(DRM::HasPsshKeyId(DRM::PSSH::Make(COMMON_SYSTEM_ID, {zeroKid, kid}, {}, 1)));
+  EXPECT_FALSE(DRM::HasPsshKeyId(DRM::PSSH::Make(COMMON_SYSTEM_ID, {zeroKid}, {}, 1)));
+  EXPECT_FALSE(DRM::HasPsshKeyId({}));
+  EXPECT_FALSE(DRM::HasPsshKeyId({1, 2, 3, 4}));
+}
+
+TEST_F(UtilsTest, IsWidevineDataOnlyInSegments)
+{
+  const std::string zeroKid(32, '0');
+  const std::string kid(32, 'a');
+  const std::vector<uint8_t> data = {1, 2, 3};
+
+  DRM::DRMInfo media; // Encrypted init segment with a placeholder KID
+  media.cryptoMode = CryptoMode::AES_CTR;
+  media.defaultKid = zeroKid;
+  DRM::DRMInfo manifest; // ContentProtection without data
+  manifest.keySystem = DRM::KS_WIDEVINE;
+
+  EXPECT_TRUE(DRM::IsWidevineDataOnlyInSegments({manifest}, {media}, false));
+  EXPECT_TRUE(DRM::IsWidevineDataOnlyInSegments({}, {media}, false));
+
+  // Init segment not encrypted
+  EXPECT_FALSE(DRM::IsWidevineDataOnlyInSegments({manifest}, {}, false));
+
+  // A default KID, or Widevine init data, can open the session
+  DRM::DRMInfo info = media;
+  info.defaultKid = kid;
+  EXPECT_FALSE(DRM::IsWidevineDataOnlyInSegments({manifest}, {info}, false));
+  EXPECT_TRUE(DRM::IsWidevineDataOnlyInSegments({manifest}, {info}, true));
+  info = manifest;
+  info.initData = data;
+  EXPECT_FALSE(DRM::IsWidevineDataOnlyInSegments({info}, {media}, false));
+  EXPECT_FALSE(DRM::IsWidevineDataOnlyInSegments({info}, {media}, true));
+
+  // Init data of another DRM system does not help
+  info.keySystem = DRM::KS_PLAYREADY;
+  EXPECT_TRUE(DRM::IsWidevineDataOnlyInSegments({info}, {media}, false));
+
+  // The key is in the manifest (HLS ClearKey), unless there is also Widevine
+  info.keySystem = DRM::KS_CLEARKEY;
+  EXPECT_FALSE(DRM::IsWidevineDataOnlyInSegments({info}, {media}, false));
+  EXPECT_TRUE(DRM::IsWidevineDataOnlyInSegments({info, manifest}, {media}, false));
 }

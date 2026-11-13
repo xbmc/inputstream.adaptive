@@ -21,6 +21,8 @@
 #include "utils/UrlUtils.h"
 #include "utils/log.h"
 
+#include <algorithm>
+
 #include <nlohmann/json.hpp>
 
 using njson = nlohmann::json;
@@ -381,6 +383,7 @@ bool DRM::CDRMEngine::PreInitializeDRM(DRMSession& session)
 const std::shared_ptr<DRMSession> DRM::CDRMEngine::InitializeSession(
     std::vector<DRM::DRMInfo> manifestDrmInfos,
     std::vector<DRM::DRMInfo> mediaDrmInfos,
+    std::vector<DRM::DRMInfo> segmentDrmInfos,
     DRM::DRMMediaType mediaType,
     std::optional<bool> isForceSecureDecoder,
     kodi::addon::InputstreamInfo& streamInfo,
@@ -390,6 +393,21 @@ const std::shared_ptr<DRMSession> DRM::CDRMEngine::InitializeSession(
   
   if (kodiProps.GetManifestConfig().ignoreMediaDefaultKid)
     mediaDrmInfos.clear();
+
+  // Without a PSSH in the media segment, only a session already opened with the PSSH
+  // of another media segment can be used
+  if (std::none_of(m_sessions.cbegin(), m_sessions.cend(),
+                   [](const auto& session) { return session->isFromMediaSegment; }))
+  {
+    segmentDrmInfos.erase(std::remove_if(segmentDrmInfos.begin(), segmentDrmInfos.end(),
+                                         [](const DRM::DRMInfo& info)
+                                         { return info.initData.empty(); }),
+                          segmentDrmInfos.end());
+  }
+
+  // Must be the first ones, when they are provided the DRM infos of the init segment
+  // have only a placeholder KID and cannot open a session
+  mediaDrmInfos.insert(mediaDrmInfos.begin(), segmentDrmInfos.cbegin(), segmentDrmInfos.cend());
 
   std::vector<DRM::DRMInfo> drmInfos = DrmInfosUnion(mediaDrmInfos, manifestDrmInfos);
 
@@ -527,8 +545,19 @@ const std::shared_ptr<DRMSession> DRM::CDRMEngine::InitializeSession(
         isReuseSession = true;
       }
       // share same session when: KID is the same, otherwise check if there is license key by media type
-      else if ((!s->kid.empty() && s->kid == drmInfo.defaultKid) ||
+      // (with in-band key rotation the KID of the PSSH is only the first one, the next ones
+      // can differ by media type)
+      else if ((!s->kid.empty() && s->kid == drmInfo.defaultKid &&
+                (!drmInfo.isFromMediaSegment || s->mediaType == mediaType)) ||
                (hasKey.has_value() && *hasKey && s->mediaType == mediaType))
+      {
+        isReuseSession = true;
+      }
+      // in-band key rotation without a KID of the stream (it is known only per fragment):
+      // share the session opened with the PSSH of a media segment. A stream whose PSSH has
+      // its own KID (e.g. audio with other keys than video) needs its own license
+      else if (drmInfo.isFromMediaSegment && s->isFromMediaSegment && drmInfoKidBytes.empty() &&
+               s->mediaType == mediaType)
       {
         isReuseSession = true;
       }
@@ -558,6 +587,7 @@ const std::shared_ptr<DRMSession> DRM::CDRMEngine::InitializeSession(
       newSes.drm = drm;
       newSes.mediaType = mediaType;
       newSes.kid = drmInfo.defaultKid;
+      newSes.isFromMediaSegment = drmInfo.isFromMediaSegment;
 
       DRM::Config drmCfg = DRM::CreateDRMConfig(m_keySystem, drmPropCfg);
 
@@ -590,8 +620,10 @@ const std::shared_ptr<DRMSession> DRM::CDRMEngine::InitializeSession(
 
       const DRM::DRMInfo* altDrmInfo{nullptr};
 
-      // If the DRM license response doesn't contain the requested KID, try to find a fallback
-      if (licenseHasKey.has_value() && !*licenseHasKey)
+      // If the DRM license response doesn't contain the requested KID, try to find a fallback.
+      // A session opened with the PSSH of a media segment has no KID to verify,
+      // the KID changes with the key rotation and the decrypter renews the keys
+      if (licenseHasKey.has_value() && !*licenseHasKey && !drmInfo.isFromMediaSegment)
       {
         // Try check if the license contains another valid known KID
         for (size_t nextIdx = drmInfoIdx + 1; nextIdx < selDrmInfos.size(); ++nextIdx)
@@ -662,6 +694,7 @@ const std::shared_ptr<DRMSession> DRM::CDRMEngine::InitializeSession(
       newSes.decrypter = session->decrypter;
       newSes.mediaType = mediaType;
       newSes.kid = drmInfo.defaultKid;
+      newSes.isFromMediaSegment = session->isFromMediaSegment;
 
       if (drmInfo.defaultKid == session->kid) // Same KID same capabilities
       {
@@ -738,6 +771,31 @@ const std::shared_ptr<DRMSession> DRM::CDRMEngine::InitializeSession(
   streamInfo.SetCryptoSession(cryptoSession);
 
   return session;
+}
+
+bool DRM::CDRMEngine::NeedsSegmentDrmInfo(const std::vector<DRM::DRMInfo>& manifestDrmInfos,
+                                          const std::vector<DRM::DRMInfo>& mediaDrmInfos) const
+{
+#if ANDROID
+  // The keys renewal is implemented only by the Widevine CDM decrypter
+  return false;
+#else
+  // The preinitialized session is used for all streams
+  if (m_isPreinitialized)
+    return false;
+
+  // Only Widevine is supported
+  if (!m_keySystem.empty() && m_keySystem != KS_WIDEVINE)
+    return false;
+
+  const auto& kodiProps = CSrvBroker::GetKodiProps();
+  // Init data provided by the "license" property takes precedence
+  if (!kodiProps.HasDrmConfig(KS_WIDEVINE) || !kodiProps.GetDrmConfig(KS_WIDEVINE).initData.empty())
+    return false;
+
+  return DRM::IsWidevineDataOnlyInSegments(manifestDrmInfos, mediaDrmInfos,
+                                           kodiProps.GetManifestConfig().ignoreMediaDefaultKid);
+#endif
 }
 
 const std::shared_ptr<DRMSession> DRM::CDRMEngine::GetSession(const std::string& id) const

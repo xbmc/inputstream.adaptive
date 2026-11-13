@@ -8,6 +8,7 @@
 
 #include "Helpers.h"
 
+#include "DrmEngineDefines.h"
 #include "HelperPr.h"
 #include "HelperWv.h"
 #include "utils/Base64Utils.h"
@@ -228,6 +229,11 @@ std::vector<uint8_t> DRM::ConvertKidStrToBytes(std::string_view kidStr)
   return kidBytes;
 }
 
+bool DRM::IsAllZeroKey(const std::vector<uint8_t>& kid)
+{
+  return !kid.empty() && std::all_of(kid.cbegin(), kid.cend(), [](uint8_t b) { return b == 0; });
+}
+
 std::string DRM::ConvertKidBytesToUUID(std::vector<uint8_t> kid)
 {
   if (kid.size() != 16)
@@ -248,6 +254,58 @@ std::string DRM::ConvertKidBytesToUUID(std::vector<uint8_t> kid)
 bool DRM::IsValidPsshHeader(const std::vector<uint8_t>& pssh)
 {
   return pssh.size() >= 8 && std::equal(pssh.begin() + 4, pssh.begin() + 8, PSSHBOX_HEADER_PSSH);
+}
+
+bool DRM::HasPsshKeyId(const std::vector<uint8_t>& pssh)
+{
+  if (!IsValidPsshHeader(pssh))
+    return false;
+
+  PSSH parser;
+  if (!parser.Parse(pssh))
+    return false;
+
+  const auto& keyIds = parser.GetKeyIds();
+  return std::any_of(keyIds.cbegin(), keyIds.cend(), [](const std::vector<uint8_t>& keyId)
+                     { return !keyId.empty() && !IsAllZeroKey(keyId); });
+}
+
+bool DRM::IsWidevineDataOnlyInSegments(const std::vector<DRMInfo>& manifestDrmInfos,
+                                       const std::vector<DRMInfo>& mediaDrmInfos,
+                                       bool isMediaIgnored)
+{
+  // The init segment must be encrypted, a track that is not encrypted
+  // can have a ContentProtection in the manifest without data
+  if (std::none_of(mediaDrmInfos.cbegin(), mediaDrmInfos.cend(),
+                   [](const DRMInfo& info) { return info.cryptoMode != CryptoMode::NONE; }))
+    return false;
+
+  // The key is provided by the manifest (HLS ClearKey), there is no PSSH to look for
+  const bool hasClearKey =
+      std::any_of(manifestDrmInfos.cbegin(), manifestDrmInfos.cend(), [](const DRMInfo& info)
+                  { return info.keySystem == KS_CLEARKEY && !info.initData.empty(); });
+  const bool hasWidevine =
+      std::any_of(manifestDrmInfos.cbegin(), manifestDrmInfos.cend(),
+                  [](const DRMInfo& info) { return info.keySystem == KS_WIDEVINE; });
+  if (hasClearKey && !hasWidevine)
+    return false;
+
+  // Init data of other DRM systems cannot open the Widevine session
+  auto hasSessionData = [](const DRMInfo& info)
+  {
+    if (!info.initData.empty() && info.keySystem == KS_WIDEVINE)
+      return true;
+    const std::vector<uint8_t> kid = ConvertKidStrToBytes(info.defaultKid);
+    if (!kid.empty() && !IsAllZeroKey(kid))
+      return true;
+    // The DRM engine converts a Common CENC PSSH with a non-zero KID to a Widevine PSSH
+    return info.keySystem.empty() && HasPsshKeyId(info.initData);
+  };
+  if (std::any_of(manifestDrmInfos.cbegin(), manifestDrmInfos.cend(), hasSessionData))
+    return false;
+
+  return isMediaIgnored ||
+         std::none_of(mediaDrmInfos.cbegin(), mediaDrmInfos.cend(), hasSessionData);
 }
 
 std::vector<uint8_t> DRM::PSSH::Make(const uint8_t* systemId,

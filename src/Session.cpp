@@ -231,7 +231,7 @@ bool SESSION::CSession::CheckPlayableStreams(PLAYLIST::CPeriod* period)
           }
 
           const std::shared_ptr<DRM::DRMSession> drmSession = m_drmEngine.InitializeSession(
-              repr->DrmInfos(), {}, drmMediaType, period->IsSecureDecodeNeeded(), isInfo, false);
+              repr->DrmInfos(), {}, {}, drmMediaType, period->IsSecureDecodeNeeded(), isInfo, false);
 
           if (drmSession)
           {
@@ -720,6 +720,10 @@ bool SESSION::CSession::PrepareStream(CStream& stream)
   std::vector<DRM::DRMInfo> mediaDrmInfo = stream.GetReader()->GetInitDRMInfo();
   bool isDrmSecure{false};
 
+  std::vector<DRM::DRMInfo> segmentDrmInfo;
+  if (m_drmEngine.NeedsSegmentDrmInfo(manifestDrmInfo, mediaDrmInfo))
+    segmentDrmInfo = stream.GetReader()->GetFirstSegmentDRMInfo();
+
   if (!manifestDrmInfo.empty() || !mediaDrmInfo.empty())
   {
     DRM::DRMMediaType drmMediaType{DRM::DRMMediaType::UNKNOWN};
@@ -737,8 +741,8 @@ bool SESSION::CSession::PrepareStream(CStream& stream)
     }
 
     const std::shared_ptr<DRM::DRMSession> drmSession = m_drmEngine.InitializeSession(
-        manifestDrmInfo, mediaDrmInfo, drmMediaType, period->IsSecureDecodeNeeded(), stream.m_info,
-        m_adaptiveTree->IsChangingPeriod());
+        manifestDrmInfo, mediaDrmInfo, segmentDrmInfo, drmMediaType,
+        period->IsSecureDecodeNeeded(), stream.m_info, m_adaptiveTree->IsChangingPeriod());
 
     if (!drmSession)
       return false;

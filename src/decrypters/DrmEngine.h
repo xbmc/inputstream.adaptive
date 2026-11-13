@@ -41,7 +41,10 @@ public:
 
   /*!
    * \brief Initialize a DRM (if needed), then create or reuse a session.
-   * \param drmInfos The DRM info provided by a manifest
+   * \param manifestDrmInfos The DRM info provided by a manifest
+   * \param mediaDrmInfos The DRM info provided by the init segment
+   * \param segmentDrmInfos The DRM info provided by the first media segment,
+   *                        only when NeedsSegmentDrmInfo returns true
    * \param mediaType The type of media involved in the session
    * \param isForceSecureDecoder[OPT] To force the Secure Decoder, this setting coming from the manifest
    * \param streamInfo The InputstreamInfo where set the DRM configuration
@@ -50,10 +53,21 @@ public:
    */
   const std::shared_ptr<DRMSession> InitializeSession(std::vector<DRM::DRMInfo> manifestDrmInfos,
                                                       std::vector<DRM::DRMInfo> mediaDrmInfos,
+                                                      std::vector<DRM::DRMInfo> segmentDrmInfos,
                                                       DRM::DRMMediaType mediaType,
                                                       std::optional<bool> isForceSecureDecoder,
                                                       kodi::addon::InputstreamInfo& streamInfo,
                                                       bool canCleanupSessions);
+
+  /*!
+   * \brief Check if a session can be opened only with the DRM info of the first media segment
+   *        (in-band key rotation), see IsWidevineDataOnlyInSegments.
+   * \param manifestDrmInfos The DRM info provided by the manifest
+   * \param mediaDrmInfos The DRM info provided by the init segment
+   * \return True if InitializeSession needs the DRM info of the first media segment
+   */
+  bool NeedsSegmentDrmInfo(const std::vector<DRM::DRMInfo>& manifestDrmInfos,
+                           const std::vector<DRM::DRMInfo>& mediaDrmInfos) const;
 
   /*!
    * \brief Get the session by ID (dont take in account KID).

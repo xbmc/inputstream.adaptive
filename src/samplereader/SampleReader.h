@@ -62,6 +62,14 @@ public:
 
   virtual std::vector<DRM::DRMInfo> GetInitDRMInfo() { return {}; }
 
+  /*!
+   * \brief Get the Widevine DRM info from the PSSH boxes of the first media segment.
+   *        To be called just after GetInitDRMInfo, before reading samples.
+   * \return A DRM info for each PSSH, the first one is of the key of the first fragment when
+   *         it is known. A single one without init data if the segment has no PSSH.
+   */
+  virtual std::vector<DRM::DRMInfo> GetFirstSegmentDRMInfo() { return {}; }
+
   virtual void SetDecrypter(std::shared_ptr<DRM::DRMSession> drmSession)
   {
   }

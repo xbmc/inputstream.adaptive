@@ -20,6 +20,7 @@
 #include "common/AdaptiveCencSampleDecrypter.h"
 #include "decrypters/Helpers.h"
 #include "decrypters/HelperPr.h"
+#include "decrypters/HelperWv.h"
 #include "utils/Bento4Utils.h"
 #include "utils/CharArrayParser.h"
 #include "utils/StringUtils.h"
@@ -28,7 +29,9 @@
 
 #include <bento4/Ap4SencAtom.h>
 
+#include <algorithm>
 #include <limits>
+#include <memory>
 
 using namespace UTILS;
 
@@ -38,6 +41,73 @@ constexpr uint8_t MP4_TFRFBOX_UUID[] = {0xd4, 0x80, 0x7e, 0xf2, 0xca, 0x39, 0x46
                                         0x8e, 0x54, 0x26, 0xcb, 0x9e, 0x46, 0xa7, 0x9f};
 
 constexpr AP4_UI32 FMP4_SAMPLE_FORMAT_WVTT = AP4_ATOM_TYPE('w', 'v', 't', 't');
+
+// Max number of top-level atoms inspected after the MOOV while looking for the first MOOF
+// (usually only STYP/SIDX/PRFT/EMSG precede it)
+constexpr unsigned int MOOF_SEARCH_MAX_ATOMS = 16;
+
+CryptoMode GetCryptoMode(const AP4_ProtectedSampleDescription& desc)
+{
+  const AP4_UI32 schemeType = desc.GetSchemeType();
+  switch (schemeType)
+  {
+    case AP4_PROTECTION_SCHEME_TYPE_CENC:
+    case AP4_PROTECTION_SCHEME_TYPE_PIFF:
+      return CryptoMode::AES_CTR;
+    case AP4_PROTECTION_SCHEME_TYPE_CBCS:
+      return CryptoMode::AES_CBC;
+    case AP4_PROTECTION_SCHEME_TYPE_CBC1:
+    case AP4_PROTECTION_SCHEME_TYPE_CENS:
+      LOG::LogF(LOGERROR, "Protection scheme %u not implemented.", schemeType);
+      break;
+    default:
+      break;
+  }
+  return CryptoMode::NONE;
+}
+
+/*!
+ * \brief Read the first MOOF of a stream, then go back to the begin of it.
+ * \param byteStream The stream, positioned just after the MOOV atom
+ * \return The MOOF, nullptr if not found
+ */
+std::unique_ptr<AP4_Atom> PeekFirstMoof(AP4_ByteStream& byteStream)
+{
+  // Cannot go back to the atoms between the MOOV and the first media segment (e.g. FREE), the
+  // init segment is dropped as soon as the next one is read. The atoms before the MOOF are not
+  // needed to read the fragments
+  AP4_Position resumePos{0};
+  if (AP4_FAILED(byteStream.Tell(resumePos)))
+    return nullptr;
+
+  AP4_DefaultAtomFactory atomFactory;
+  std::unique_ptr<AP4_Atom> moof;
+  for (unsigned int i = 0; i < MOOF_SEARCH_MAX_ATOMS && !moof; ++i)
+  {
+    AP4_Position atomPos{0};
+    if (AP4_FAILED(byteStream.Tell(atomPos)))
+      break;
+
+    AP4_Atom* atom{nullptr};
+    if (AP4_FAILED(atomFactory.CreateAtomFromStream(byteStream, atom)) || !atom)
+      break;
+
+    std::unique_ptr<AP4_Atom> atomOwner{atom};
+    if (atom->GetType() == AP4_ATOM_TYPE_MDAT)
+      break;
+    if (atom->GetType() == AP4_ATOM_TYPE_MOOF)
+    {
+      moof = std::move(atomOwner);
+      resumePos = atomPos;
+    }
+  }
+
+  // Go back, the reader starts reading the fragments from there
+  if (AP4_FAILED(byteStream.Seek(resumePos)))
+    LOG::LogF(LOGERROR, "Cannot seek back the stream after reading the first media segment");
+
+  return moof;
+}
 } // unnamed namespace
 
 
@@ -108,21 +178,7 @@ std::vector<DRM::DRMInfo> CFragmentedSampleReader::GetInitDRMInfo()
   {
     auto protectedDesc = static_cast<AP4_ProtectedSampleDescription*>(desc);
 
-    AP4_UI32 schemeType = protectedDesc->GetSchemeType();
-    if (schemeType == AP4_PROTECTION_SCHEME_TYPE_CENC ||
-        schemeType == AP4_PROTECTION_SCHEME_TYPE_PIFF)
-    {
-      cryptoMode = CryptoMode::AES_CTR;
-    }
-    else if (schemeType == AP4_PROTECTION_SCHEME_TYPE_CBCS)
-    {
-      cryptoMode = CryptoMode::AES_CBC;
-    }
-    else if (schemeType == AP4_PROTECTION_SCHEME_TYPE_CBC1 ||
-             schemeType == AP4_PROTECTION_SCHEME_TYPE_CENS)
-    {
-      LOG::LogF(LOGERROR, "Protection scheme %u not implemented.", schemeType);
-    }
+    cryptoMode = GetCryptoMode(*protectedDesc);
 
     AP4_ContainerAtom* schi;
     if (protectedDesc->GetSchemeInfo() && (schi = protectedDesc->GetSchemeInfo()->GetSchiAtom()))
@@ -224,6 +280,44 @@ std::vector<DRM::DRMInfo> CFragmentedSampleReader::GetInitDRMInfo()
     }
   }
 
+  return drmInfos;
+}
+
+std::vector<DRM::DRMInfo> CFragmentedSampleReader::GetFirstSegmentDRMInfo()
+{
+  BENTO4::FragmentDrmInfo fragInfo;
+  AP4_ByteStream* byteStream = m_lReader->GetByteStream();
+  if (byteStream)
+  {
+    std::unique_ptr<AP4_Atom> moof = PeekFirstMoof(*byteStream);
+    fragInfo = BENTO4::ParseFragmentDrmInfo(AP4_DYNAMIC_CAST(AP4_ContainerAtom, moof.get()),
+                                            m_track->GetId(), DRM::ID_WIDEVINE);
+  }
+
+  DRM::DRMInfo drmInfo;
+  drmInfo.keySystem = DRM::KS_WIDEVINE;
+  drmInfo.isFromMediaSegment = true;
+  if (m_protectedDesc)
+    drmInfo.cryptoMode = GetCryptoMode(*m_protectedDesc);
+
+  if (fragInfo.psshList.empty())
+  {
+    LOG::LogF(LOGERROR, "No PSSH found in the first media segment");
+    return {drmInfo};
+  }
+
+  LOG::LogF(LOGINFO, "Using the PSSH of the first media segment (in-band keys)");
+  std::vector<DRM::DRMInfo> drmInfos;
+  for (const std::vector<uint8_t>& psshData : fragInfo.psshList)
+  {
+    std::vector<std::vector<uint8_t>> keyIds;
+    DRM::ParseWidevinePssh(psshData, keyIds);
+    const bool isFragmentKey =
+        std::find(keyIds.cbegin(), keyIds.cend(), fragInfo.kid) != keyIds.cend();
+
+    drmInfo.initData = DRM::PSSH::Make(DRM::ID_WIDEVINE, {}, psshData);
+    drmInfos.insert(isFragmentKey ? drmInfos.begin() : drmInfos.end(), drmInfo);
+  }
   return drmInfos;
 }
 
