@@ -21,6 +21,7 @@
 #include <kodi/addon-instance/Inputstream.h>
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <future>
@@ -146,12 +147,17 @@ public:
   }
 
   /*!
-   * \brief Wait for the asynchronous ReadSample to complete
+   * \brief Wait for the asynchronous ReadSample to complete, the sample read is going to be
+   *        discarded (e.g. stop or seek) so a wait for the decryption key is aborted
    */
   void WaitReadSampleAsyncComplete()
   {
     if (m_readSampleAsyncState.valid())
+    {
+      m_isReadAborted = true;
       m_readSampleAsyncState.wait();
+      m_isReadAborted = false;
+    }
   }
 
   /*!
@@ -170,6 +176,7 @@ public:
 
 protected:
   SampleReaderObserver* m_observer{nullptr};
+  std::atomic<bool> m_isReadAborted{false};
 
 private:
   std::future<AP4_Result> m_readSampleAsyncState;
