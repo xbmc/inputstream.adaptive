@@ -13,6 +13,11 @@
 
 #include <gtest/gtest.h>
 
+#include <utility>
+
+// Period duration as updated by the HLS parser on live manifest updates
+#define PERIOD_DURATION(period) ((period)->GetTlDuration())
+
 
 class HLSTreeTest : public ::testing::Test
 {
@@ -91,6 +96,31 @@ protected:
 
     testHelper::testFile = filePath;
     return tree->PrepareRepresentation(per, adp, rep);
+  }
+
+  void RunManifestUpdate(std::string filePath)
+  {
+    static_cast<HLSTestTree*>(tree)->RunManifestUpdate(filePath);
+  }
+
+  // Open hls/live_ads/master.m3u8 (video and audio), enable the representations
+  // of the given adaptation sets and load the first variant for each of them
+  bool OpenLiveAdsVariant(std::string filePath, size_t adpSetCount)
+  {
+    if (!OpenTestFileMaster("hls/live_ads/master.m3u8", "https://foo.bar/master.m3u8"))
+      return false;
+    PLAYLIST::CPeriod* period = tree->m_periods[0].get();
+    if (period->GetAdaptationSets().size() < adpSetCount)
+      return false;
+    for (size_t i = 0; i < adpSetCount; ++i)
+    {
+      PLAYLIST::CAdaptationSet* adp = period->GetAdaptationSets()[i].get();
+      PLAYLIST::CRepresentation* rep = adp->GetRepresentations()[0].get();
+      rep->SetIsEnabled(true);
+      if (!OpenTestFileVariant(filePath, rep->GetSourceUrl(), period, adp, rep))
+        return false;
+    }
+    return true;
   }
 
   // To set custom Kodi properties, must be called before OpenTestFile method
@@ -517,4 +547,73 @@ TEST_F(HLSTreeTest, ReferencedRenditionOrphanGroupIncluded)
   }
 
   EXPECT_EQ(audioAdpSets, 2);
+}
+
+namespace
+{
+size_t PeriodIndex(adaptive::CHLSTree* tree, const PLAYLIST::CPeriod* period)
+{
+  for (size_t i = 0; i < tree->m_periods.size(); ++i)
+  {
+    if (tree->m_periods[i].get() == period)
+      return i;
+  }
+  return std::string::npos;
+}
+
+PLAYLIST::CRepresentation* Repr(PLAYLIST::CPeriod* period, size_t adpSet = 0)
+{
+  return period->GetAdaptationSets()[adpSet]->GetRepresentations()[0].get();
+}
+
+std::string FirstSegUrl(PLAYLIST::CPeriod* period, size_t adpSet = 0)
+{
+  const PLAYLIST::CSegment* seg = std::as_const(*Repr(period, adpSet)).Timeline().GetFront();
+  return seg ? seg->url : "";
+}
+
+// Same choice as CSession::SeekChapter(GetChapter() + 1) at the end of a period
+PLAYLIST::CPeriod* SwitchToNextPeriod(adaptive::CHLSTree* tree)
+{
+  const size_t next = PeriodIndex(tree, tree->m_currentPeriod) + 1;
+  if (next >= tree->m_periods.size())
+    return nullptr;
+  tree->m_currentPeriod = tree->m_periods[next].get();
+  return tree->m_currentPeriod;
+}
+
+// Periods are ordered by sequence number, and the periods after the current one
+// (the ones the player switches to) have segments in all given adaptation sets
+void CheckPeriods(adaptive::CHLSTree* tree, size_t adpSetCount, const std::string& label)
+{
+  SCOPED_TRACE(label);
+  const size_t current = PeriodIndex(tree, tree->m_currentPeriod);
+  ASSERT_NE(current, std::string::npos);
+  for (size_t i = 1; i < tree->m_periods.size(); ++i)
+  {
+    EXPECT_LT(tree->m_periods[i - 1]->GetSequence(), tree->m_periods[i]->GetSequence());
+  }
+  for (size_t i = current + 1; i < tree->m_periods.size(); ++i)
+  {
+    for (size_t adp = 0; adp < adpSetCount; ++adp)
+      EXPECT_FALSE(Repr(tree->m_periods[i].get(), adp)->Timeline().IsEmpty());
+  }
+}
+} // namespace
+
+// With EXT-X-DISCONTINUITY-SEQUENCE, the outdated period in use is cleared, not deleted:
+// then the position of the last parsed period in m_periods is not the number of
+// discontinuities in the update
+TEST_F(HLSTreeTest, LiveDurationOfLastPeriodWithOutdatedPeriodInUse)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/discseq_1.m3u8", 1));
+  ASSERT_EQ(tree->m_periods.size(), 3);
+
+  RunManifestUpdate("hls/live_ads/discseq_2.m3u8");
+  ASSERT_EQ(tree->m_periods.size(), 3);
+  EXPECT_TRUE(Repr(tree->m_periods[0].get())->Timeline().IsEmpty()); // Cleared, in use
+
+  // Period of discontinuity 1: s2 s3 (4 s), period of discontinuity 2: s4 s5 s6 (6 s)
+  EXPECT_EQ(PERIOD_DURATION(tree->m_periods[1]) * 3, PERIOD_DURATION(tree->m_periods[2]) * 2);
+  EXPECT_EQ(FirstSegUrl(tree->m_periods[2].get()), "https://foo.bar/s4.ts");
 }

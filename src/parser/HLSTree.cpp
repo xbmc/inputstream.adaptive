@@ -883,14 +883,15 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
 
   if (adp->GetStreamType() != StreamType::SUBTITLE)
   {
+    // The period of the last segments, its position in m_periods is not discontCount
+    // when an outdated period in use has been cleared instead of deleted
     uint64_t periodDuration =
-        (rep->Timeline().GetDuration() * m_periods[discontCount]->GetTimescale()) /
-        rep->GetTimescale();
+        (rep->Timeline().GetDuration() * period->GetTimescale()) / rep->GetTimescale();
 
     if (hasEndList)
-      m_periods[discontCount]->SetDuration(periodDuration);
+      period->SetDuration(periodDuration);
 
-    m_periods[discontCount]->SetTlDuration(periodDuration);
+    period->SetTlDuration(periodDuration);
   }
 
   uint64_t totalTimeMs{0};

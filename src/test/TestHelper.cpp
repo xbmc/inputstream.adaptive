@@ -200,6 +200,12 @@ HLSTestTree::HLSTestTree() : CHLSTree()
   m_decrypter = std::make_unique<AESDecrypterTest>(std::string());
 }
 
+void HLSTestTree::RunManifestUpdate(std::string manifestUpdFile)
+{
+  testHelper::testFile = manifestUpdFile;
+  OnUpdateSegments();
+}
+
 bool HLSTestTree::DownloadKey(const std::string& url,
                               const std::map<std::string, std::string>& reqHeaders,
                               const std::vector<std::string>& respHeaders,

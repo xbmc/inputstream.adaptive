@@ -1,0 +1,15 @@
+#EXTM3U
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:2
+#EXT-X-DISCONTINUITY-SEQUENCE:1
+#EXTINF:2.000,
+https://foo.bar/s2.ts
+#EXTINF:2.000,
+https://foo.bar/s3.ts
+#EXT-X-DISCONTINUITY
+#EXTINF:2.000,
+https://foo.bar/s4.ts
+#EXTINF:2.000,
+https://foo.bar/s5.ts
+#EXTINF:2.000,
+https://foo.bar/s6.ts
