@@ -541,7 +541,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
       // NOTE: Multiple EXT-X-KEYs can be parsed sequentially
       ProcessEncryption(rep->GetBaseUrl(), attribs, aesKey, drmInfos);
     }
-    else if (tagName == "#EXT-X-MAP")
+    else if (tagName == "#EXT-X-MAP" && !isSkipUntilDiscont)
     {
       auto attribs = ParseTagAttributes(tagValue);
       CSegment segInit;
@@ -612,7 +612,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
 
       newSegment->range_end_ += newSegment->range_begin_ - 1;
     }
-    else if (!line.empty() && line[0] != '#') // Segment url
+    else if (!line.empty() && line[0] != '#' && !isSkipUntilDiscont) // Segment url
     {
       if (rep->GetContainerType() == ContainerType::NOTYPE)
       {
@@ -795,6 +795,13 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
 
       currentSegNumber = mediaSequenceNbr;
 
+      // When the segments were skipped (period of discontinuity not found) "period" is nullptr,
+      // then the last known period is used as template for the new one
+      CPeriod* srcPeriod = period ? period : m_periods.back().get();
+      CRepresentation* srcRep =
+          period ? rep
+                 : srcPeriod->GetAdaptationSets()[adpSetPos]->GetRepresentations()[reprPos].get();
+
       CPeriod* newPeriod = FindDiscontinuityPeriod(m_discontSeq.value_or(0) + discontCount);
 
       if (!newPeriod) // Create new period
@@ -802,7 +809,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
         auto newPeriodPtr = CPeriod::MakeUniquePtr();
 
         // Clone same data structure from previous period (no segment will be copied)
-        newPeriodPtr->CopyHLSData(period);
+        newPeriodPtr->CopyHLSData(srcPeriod);
         newPeriod = newPeriodPtr.get();
         newPeriod->SetIndex(m_periodIndex++);
         m_periods.push_back(std::move(newPeriodPtr));
@@ -814,14 +821,14 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
       CRepresentation* newRep = newAdpSet->GetRepresentations()[reprPos].get();
 
       // Copy the base url from previous period/representation
-      newRep->SetBaseUrl(rep->GetBaseUrl());
+      newRep->SetBaseUrl(srcRep->GetBaseUrl());
 
       // Copy init segment from previous period/representation
       // it must persist until overrided by a new EXT-X-MAP tag
-      if (rep->GetInitSegment().has_value())
+      if (srcRep->GetInitSegment().has_value())
       {
-        newRep->SetInitSegment(*rep->GetInitSegment());
-        newRep->SetContainerType(rep->GetContainerType());
+        newRep->SetInitSegment(*srcRep->GetInitSegment());
+        newRep->SetContainerType(srcRep->GetContainerType());
       }
 
       // Set the new period as current

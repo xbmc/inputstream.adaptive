@@ -617,3 +617,26 @@ TEST_F(HLSTreeTest, LiveDurationOfLastPeriodWithOutdatedPeriodInUse)
   EXPECT_EQ(PERIOD_DURATION(tree->m_periods[1]) * 3, PERIOD_DURATION(tree->m_periods[2]) * 2);
   EXPECT_EQ(FirstSegUrl(tree->m_periods[2].get()), "https://foo.bar/s4.ts");
 }
+
+// EXT-X-DISCONTINUITY-SEQUENCE newer than all known periods (e.g. after missed updates):
+// the segments of the unknown period are skipped up to the next discontinuity.
+// The skipped part contains EXT-X-MAP after an AES-128 EXT-X-KEY.
+TEST_F(HLSTreeTest, LiveDiscontinuitySequenceNotFound)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/notfound_1.m3u8", 1));
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  PLAYLIST::CPeriod* inUse = tree->m_currentPeriod;
+
+  RunManifestUpdate("hls/live_ads/notfound_2.m3u8");
+
+  // The skipped EXT-X-MAP must not replace the init segment of the period in use
+  ASSERT_TRUE(Repr(inUse)->GetInitSegment().has_value());
+  EXPECT_EQ(Repr(inUse)->GetInitSegment()->url, "https://foo.bar/init0.mp4");
+
+  // The next discontinuity gets a period with its segment and init segment
+  PLAYLIST::CPeriod* last = tree->m_periods.back().get();
+  EXPECT_EQ(last->GetSequence(), 6);
+  EXPECT_EQ(FirstSegUrl(last), "https://foo.bar/s21.m4s");
+  ASSERT_TRUE(Repr(last)->GetInitSegment().has_value());
+  EXPECT_EQ(Repr(last)->GetInitSegment()->url, "https://foo.bar/init6.mp4");
+}
