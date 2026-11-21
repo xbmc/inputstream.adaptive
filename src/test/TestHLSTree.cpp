@@ -678,3 +678,99 @@ TEST_F(HLSTreeTest, LiveTrailingDiscontinuityWithoutSegments)
   RunManifestUpdate("hls/live_ads/preroll_4.m3u8");
   EXPECT_EQ(Repr(livePeriod)->Timeline().GetSize(), 3);
 }
+
+// Twitch has no EXT-X-DISCONTINUITY-SEQUENCE: when an ad and its discontinuities leave the
+// playlist at once (MEDIA-SEQUENCE jumps), the counting from the first segment changes.
+// Pre-roll, then a mid-roll of two ads: the live segments leave the playlist first, then
+// MEDIA-SEQUENCE stays the same while the ads accumulate behind a leading discontinuity.
+TEST_F(HLSTreeTest, LiveAdBreaksWithoutDiscontinuitySequence)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/preroll_1.m3u8", 2));
+  ASSERT_NE(SwitchToNextPeriod(tree), nullptr); // Pre-roll ad
+  RunManifestUpdate("hls/live_ads/preroll_2.m3u8");
+  RunManifestUpdate("hls/live_ads/preroll_3.m3u8");
+  PLAYLIST::CPeriod* live = SwitchToNextPeriod(tree);
+  ASSERT_NE(live, nullptr);
+  const uint32_t liveSeq = live->GetSequence();
+
+  RunManifestUpdate("hls/live_ads/preroll_4.m3u8");
+  RunManifestUpdate("hls/live_ads/preroll_5.m3u8"); // The ad left the playlist
+
+  // The live period keeps its sequence number, the outdated periods are removed
+  ASSERT_EQ(tree->m_periods.size(), 1);
+  EXPECT_EQ(tree->m_periods[0].get(), live);
+  EXPECT_EQ(live->GetSequence(), liveSeq);
+  for (size_t adp = 0; adp < 2; ++adp)
+    EXPECT_EQ(FirstSegUrl(live, adp), "https://foo.bar/live4.ts");
+
+  RunManifestUpdate("hls/live_ads/midroll_1.m3u8"); // Trailing discontinuity
+  EXPECT_EQ(tree->m_periods.size(), 1);
+
+  // The update that brings a period, then the switch to it
+  struct
+  {
+    std::vector<std::string> updates;
+    std::string firstSeg;
+  } steps[] = {{{"midroll_2"}, "ad8.ts"},
+               {{"midroll_3", "midroll_4"}, "ad11.ts"},
+               {{"midroll_5", "midroll_6"}, "live14.ts"}};
+  for (size_t i = 0; i < std::size(steps); ++i)
+  {
+    SCOPED_TRACE(steps[i].firstSeg);
+    for (const std::string& file : steps[i].updates)
+    {
+      RunManifestUpdate("hls/live_ads/" + file + ".m3u8");
+      CheckPeriods(tree, 2, file);
+    }
+    PLAYLIST::CPeriod* next = SwitchToNextPeriod(tree);
+    ASSERT_NE(next, nullptr);
+    EXPECT_EQ(next->GetSequence(), liveSeq + 1 + i);
+    for (size_t adp = 0; adp < 2; ++adp)
+      EXPECT_EQ(FirstSegUrl(next, adp), "https://foo.bar/" + steps[i].firstSeg);
+  }
+
+  // The ads left the playlist: only the live period stays, with its sequence number
+  PLAYLIST::CPeriod* liveAgain = tree->m_currentPeriod;
+  RunManifestUpdate("hls/live_ads/midroll_7.m3u8");
+  ASSERT_EQ(tree->m_periods.size(), 1);
+  EXPECT_EQ(tree->m_periods[0].get(), liveAgain);
+  EXPECT_EQ(liveAgain->GetSequence(), liveSeq + 3);
+  EXPECT_EQ(FirstSegUrl(liveAgain), "https://foo.bar/live15.ts");
+}
+
+// Updates missed (e.g. network outage) right after an ad: all segments of the update are newer
+// than the known ones, the playback continues with the newest period, outdated ones are removed
+TEST_F(HLSTreeTest, LiveDiscontinuitySequenceAfterMissedUpdates)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/preroll_1.m3u8", 1));
+  ASSERT_NE(SwitchToNextPeriod(tree), nullptr);
+  for (const char* file : {"preroll_3", "midroll_1", "midroll_2", "midroll_6"})
+    RunManifestUpdate(std::string("hls/live_ads/") + file + ".m3u8");
+  ASSERT_GE(tree->m_periods.size(), 3);
+  PLAYLIST::CPeriod* live = tree->m_periods.back().get();
+  const uint32_t liveSeq = live->GetSequence();
+  tree->m_currentPeriod = live;
+
+  RunManifestUpdate("hls/live_ads/gap_1.m3u8");
+
+  ASSERT_EQ(tree->m_periods.size(), 1);
+  EXPECT_EQ(tree->m_periods[0].get(), live);
+  EXPECT_EQ(live->GetSequence(), liveSeq);
+  EXPECT_EQ(FirstSegUrl(live), "https://foo.bar/live30.ts");
+}
+
+// The discontinuity sequence is only taken from a known segment with the same number and time
+TEST_F(HLSTreeTest, LiveDiscontinuitySequenceFromKnownSegment)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/preroll_1.m3u8", 1));
+  ASSERT_NE(SwitchToNextPeriod(tree), nullptr);
+  RunManifestUpdate("hls/live_ads/preroll_4.m3u8"); // Live period with live3 to live5
+  auto* testTree = static_cast<HLSTestTree*>(tree);
+
+  // Same segments, as after the ad left the playlist
+  EXPECT_EQ(testTree->FindDiscSequenceInFile("hls/live_ads/preroll_5.m3u8", 4), 2);
+  // Leading discontinuity before the ad: the parser counts it, one less
+  EXPECT_EQ(testTree->FindDiscSequenceInFile("hls/live_ads/preroll_4.m3u8", 0), 0);
+  // Same numbers, other times (numbering restarted): not determined
+  EXPECT_EQ(testTree->FindDiscSequenceInFile("hls/live_ads/restart_1.m3u8", 4), std::nullopt);
+}

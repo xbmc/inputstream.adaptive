@@ -147,6 +147,9 @@ public:
   // Simulate a live manifest update of the enabled representations of the current period
   void RunManifestUpdate(std::string manifestUpdFile);
 
+  // FindDiscSequence on a test file, for the first representation of the first adaptation set
+  std::optional<uint32_t> FindDiscSequenceInFile(std::string file, uint64_t firstSegNumber);
+
 private:
   bool DownloadKey(const std::string& url,
                    const std::map<std::string, std::string>& reqHeaders,
