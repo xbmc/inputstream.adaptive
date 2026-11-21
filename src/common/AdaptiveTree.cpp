@@ -449,14 +449,23 @@ namespace adaptive
                                         m_threadStop;
                                });
 
-      updLck.unlock();
-      // If paused, wait until last "Resume" will be called
-      std::unique_lock<std::mutex> lckWait(m_waitMutex);
-      m_cvWait.wait(lckWait, [&] { return m_waitQueue == 0; });
+      // If paused, wait until last "Resume" will be called.
+      // A pause can begin after this wait and before m_updMutex is locked again,
+      // Pause() then returns while the update would start anyway: so check again
+      // with m_updMutex locked, Pause() cannot complete while the update runs
+      while (true)
+      {
+        updLck.unlock();
+        {
+          std::unique_lock<std::mutex> lckWait(m_waitMutex);
+          m_cvWait.wait(lckWait, [&] { return m_waitQueue == 0; });
+        }
+        updLck.lock();
+        if (m_waitQueue == 0 || m_threadStop)
+          break;
+      }
       if (m_threadStop)
         break;
-
-      updLck.lock();
 
       // Store the interval before it is cleared, skipping a value that a parser
       // lowered as a temporary backoff
