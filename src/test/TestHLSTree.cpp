@@ -104,7 +104,8 @@ protected:
   }
 
   // Open hls/live_ads/master.m3u8 (video and audio), enable the representations
-  // of the given adaptation sets and load the first variant for each of them
+  // of the given adaptation sets (as the streams do when playback starts), then
+  // load the first variant for each of them
   bool OpenLiveAdsVariant(std::string filePath, size_t adpSetCount)
   {
     if (!OpenTestFileMaster("hls/live_ads/master.m3u8", "https://foo.bar/master.m3u8"))
@@ -113,10 +114,11 @@ protected:
     if (period->GetAdaptationSets().size() < adpSetCount)
       return false;
     for (size_t i = 0; i < adpSetCount; ++i)
+      period->GetAdaptationSets()[i]->GetRepresentations()[0]->SetIsEnabled(true);
+    for (size_t i = 0; i < adpSetCount; ++i)
     {
       PLAYLIST::CAdaptationSet* adp = period->GetAdaptationSets()[i].get();
       PLAYLIST::CRepresentation* rep = adp->GetRepresentations()[0].get();
-      rep->SetIsEnabled(true);
       if (!OpenTestFileVariant(filePath, rep->GetSourceUrl(), period, adp, rep))
         return false;
     }
@@ -639,4 +641,40 @@ TEST_F(HLSTreeTest, LiveDiscontinuitySequenceNotFound)
   EXPECT_EQ(FirstSegUrl(last), "https://foo.bar/s21.m4s");
   ASSERT_TRUE(Repr(last)->GetInitSegment().has_value());
   EXPECT_EQ(Repr(last)->GetInitSegment()->url, "https://foo.bar/init6.mp4");
+}
+
+// Live playlist with a server-side inserted ad (pattern of Twitch): the playlist starts with
+// EXT-X-DISCONTINUITY and the ad, at the end of the ad an EXT-X-DISCONTINUITY comes before
+// the first live segment exists (only EXT-X-TWITCH-PREFETCH follows it).
+// Video and audio playlists are updated each, as in playback.
+TEST_F(HLSTreeTest, LiveTrailingDiscontinuityWithoutSegments)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/preroll_1.m3u8", 2));
+
+  // The leading discontinuity leaves the first period without segments, the ad is the second
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  PLAYLIST::CPeriod* adPeriod = SwitchToNextPeriod(tree);
+  ASSERT_NE(adPeriod, nullptr);
+  EXPECT_EQ(adPeriod->GetSequence(), 1);
+
+  // Trailing discontinuity: no period without segments, the ad segments stay
+  RunManifestUpdate("hls/live_ads/preroll_2.m3u8");
+  EXPECT_EQ(tree->m_periods.size(), 2);
+  for (size_t adp = 0; adp < 2; ++adp)
+    EXPECT_EQ(Repr(adPeriod, adp)->Timeline().GetSize(), 3);
+  CheckPeriods(tree, 2, "preroll_2");
+
+  RunManifestUpdate("hls/live_ads/preroll_3.m3u8");
+  ASSERT_EQ(tree->m_periods.size(), 3);
+  CheckPeriods(tree, 2, "preroll_3");
+
+  // At the end of the ad, the next period is the live one, for video and audio
+  PLAYLIST::CPeriod* livePeriod = SwitchToNextPeriod(tree);
+  ASSERT_NE(livePeriod, nullptr);
+  EXPECT_EQ(livePeriod->GetSequence(), 2);
+  for (size_t adp = 0; adp < 2; ++adp)
+    EXPECT_EQ(FirstSegUrl(livePeriod, adp), "https://foo.bar/live3.ts");
+
+  RunManifestUpdate("hls/live_ads/preroll_4.m3u8");
+  EXPECT_EQ(Repr(livePeriod)->Timeline().GetSize(), 3);
 }
