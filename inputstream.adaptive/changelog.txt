@@ -1,3 +1,6 @@
+23.0.0
+- Initial Kodi v23 Q release
+
 v22.3.24 (2026-11-01)
 - Fix TTML subtitles problem caused by wrong parsing of cue timing
 - Improved audio/video seek with WebM
