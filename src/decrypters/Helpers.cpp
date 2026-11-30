@@ -195,6 +195,11 @@ bool DRM::IsValidKeySystem(std::string_view keySystem)
     keySystem == DRM::KS_CLEARKEY;
 }
 
+bool DRM::IsFairPlayKeySystem(std::string_view keySystem)
+{
+  return keySystem == DRM::KS_FAIRPLAY || STRING::StartsWith(keySystem, DRM::KS_FAIRPLAY_EME);
+}
+
 bool DRM::IsValidKID(std::string_view kid)
 {
   return kid.size() == 32 &&

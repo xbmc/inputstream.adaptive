@@ -539,6 +539,14 @@ menu_data = {
                     'drm': '{"com.widevine.alpha": {"license": {"server_url": "https://widevine-dash.ezdrm.com/widevine-php/widevine-foreignkey.php?pX=B03B45"}}}'
                 }
             },
+            'Ezdrm big buck bunny [FairPlay, Apple platforms only]': {
+                SI_ENCRYPT: 'DRMFP,CBCS',
+                SI_INFO: 'Played by Kodi itself, not by ISA',
+                SI_CONFIG: {
+                    'manifest_url': 'https://na-fps.ezdrm.com/demo/ezdrm/master.m3u8',
+                    'drm': '{"com.apple.fps": {"license": {"server_url": "https://fps.ezdrm.com/api/licenses/b99ed9e5-c641-49d1-bfa8-43692b686ddb", "server_certificate_url": "https://fps.ezdrm.com/demo/video/eleisure.cer"}}}'
+                }
+            },
             'Google angel one [multi-period]': {
                 SI_ENCRYPT: 'DRMWV',
                 SI_CONFIG: {

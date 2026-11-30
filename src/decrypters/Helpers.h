@@ -23,6 +23,7 @@ constexpr std::string_view KS_PLAYREADY = "com.microsoft.playready";
 constexpr std::string_view KS_WISEPLAY = "com.huawei.wiseplay";
 constexpr std::string_view KS_CLEARKEY = "org.w3.clearkey";
 constexpr std::string_view KS_FAIRPLAY = "com.apple.fairplay";
+constexpr std::string_view KS_FAIRPLAY_EME = "com.apple.fps"; // May carry a version suffix
 
 // DRM UUIDs
 
@@ -62,6 +63,13 @@ const uint8_t* KeySystemToUUID(std::string_view ks);
 std::string KeySystemToUUIDstr(std::string_view ks);
 
 bool IsValidKeySystem(std::string_view keySystem);
+
+/*!
+ * \brief Check whether a key system name stands for FairPlay Streaming.
+ *        FairPlay content can be decrypted by the system player of Apple platforms only,
+ *        so Kodi plays it without this add-on and no decrypter exists for it.
+ */
+bool IsFairPlayKeySystem(std::string_view keySystem);
 
 /*!
  * \brief Check whether a KeyId is a 128-bit hexadecimal string.

@@ -10,6 +10,7 @@
 
 #include "../common/AdaptiveTreeFactory.h"
 #include "../common/SegTemplate.h"
+#include "../decrypters/Helpers.h"
 #include "../utils/Base64Utils.h"
 #include "../utils/DigestMD5Utils.h"
 #include "../utils/StringUtils.h"
@@ -315,4 +316,13 @@ TEST_F(UtilsTest, AVCC_Conversions)
   const std::vector<uint8_t> test1Avcc = AnnexbToAvc(test1annexB);
   // Due to ignored extra bytes the reconversion cannot match test1AvccB64
   EXPECT_EQ(BASE64::Encode(test1Avcc), "AWQAIP/hACgnZAAgrQByMBQBbsBEAAADAAQAAAMAy5AAASbMAAAuD/+97gPhAIJwAQAEKP+8sA==");
+}
+
+TEST_F(UtilsTest, FairPlayKeySystemNames)
+{
+  EXPECT_TRUE(DRM::IsFairPlayKeySystem("com.apple.fairplay"));
+  EXPECT_TRUE(DRM::IsFairPlayKeySystem("com.apple.fps"));
+  EXPECT_TRUE(DRM::IsFairPlayKeySystem("com.apple.fps.1_0"));
+  EXPECT_FALSE(DRM::IsFairPlayKeySystem("com.widevine.alpha"));
+  EXPECT_FALSE(DRM::IsValidKeySystem("com.apple.fps"));
 }

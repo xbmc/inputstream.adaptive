@@ -698,6 +698,15 @@ bool ADP::KODI_PROPS::CCompKodiProps::ParseDrmConfig(const std::string& data)
   // Iterate key systems dict
   for (auto& [keySystem, jValue] : jData.items())
   {
+    if (DRM::IsFairPlayKeySystem(keySystem))
+    {
+      LOG::Log(LOGINFO,
+               "Ignored key system \"%s\" on DRM property, FairPlay is played by Kodi itself "
+               "on Apple platforms",
+               keySystem.c_str());
+      continue;
+    }
+
     if (!DRM::IsValidKeySystem(keySystem))
     {
       LOG::LogF(LOGERROR, "Ignored unknown key system \"%s\" on DRM property", keySystem.c_str());
