@@ -228,6 +228,11 @@ std::vector<uint8_t> DRM::ConvertKidStrToBytes(std::string_view kidStr)
   return kidBytes;
 }
 
+bool DRM::IsAllZeroKey(const std::vector<uint8_t>& kid)
+{
+  return !kid.empty() && std::all_of(kid.cbegin(), kid.cend(), [](uint8_t b) { return b == 0; });
+}
+
 std::string DRM::ConvertKidBytesToUUID(std::vector<uint8_t> kid)
 {
   if (kid.size() != 16)
@@ -248,6 +253,20 @@ std::string DRM::ConvertKidBytesToUUID(std::vector<uint8_t> kid)
 bool DRM::IsValidPsshHeader(const std::vector<uint8_t>& pssh)
 {
   return pssh.size() >= 8 && std::equal(pssh.begin() + 4, pssh.begin() + 8, PSSHBOX_HEADER_PSSH);
+}
+
+bool DRM::HasPsshKeyId(const std::vector<uint8_t>& pssh)
+{
+  if (!IsValidPsshHeader(pssh))
+    return false;
+
+  PSSH parser;
+  if (!parser.Parse(pssh))
+    return false;
+
+  const auto& keyIds = parser.GetKeyIds();
+  return std::any_of(keyIds.cbegin(), keyIds.cend(), [](const std::vector<uint8_t>& keyId)
+                     { return !keyId.empty() && !IsAllZeroKey(keyId); });
 }
 
 std::vector<uint8_t> DRM::PSSH::Make(const uint8_t* systemId,
