@@ -20,6 +20,7 @@
 #endif
 
 #include <memory>
+#include <optional>
 
 class Adaptive_CencSingleSampleDecrypter;
 
@@ -267,6 +268,9 @@ private:
 
   bool m_changed{false};
   uint64_t m_elapsedTime{0};
+  uint64_t m_elapsedChapterTime{0}; // m_elapsedTime without the chapter start time
+  // Index (CPeriod::GetIndex) of the period of m_elapsedChapterTime
+  std::optional<uint16_t> m_elapsedPeriodIndex;
   uint64_t m_chapterStartTime{0}; // In STREAM_TIME_BASE
   double m_chapterSeekTime{0.0}; // In seconds
   uint8_t m_mediaTypeMask{0};
