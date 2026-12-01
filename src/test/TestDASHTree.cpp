@@ -722,6 +722,34 @@ TEST_F(DASHTreeAdaptiveStreamTest, LiveStartExactSegmentDurations)
   EXPECT_EQ(currentSeg->m_number, 1020);
 }
 
+TEST_F(DASHTreeTest, LiveSlidingTimeshiftWindow)
+{
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  EXPECT_TRUE(tree->HasSlidingTimeshiftWindow());
+}
+
+TEST_F(DASHTreeTest, LiveNoTimeshiftBufferDepthNotSliding)
+{
+  // Without the timeShiftBufferDepth attribute the timeshift buffer is infinite
+  OpenTestFile("mpd/segtimeline_live_no_tsb.mpd");
+  EXPECT_TRUE(tree->IsLive());
+  EXPECT_FALSE(tree->HasSlidingTimeshiftWindow());
+}
+
+TEST_F(DASHTreeTest, LiveTimeshiftStartMargin)
+{
+  // 30 secs at most, a quarter of the window, never beyond the live delay limit
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(3600, 16, std::nullopt), 30);
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(60, 16, std::nullopt), 15);
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(20, 16, std::nullopt), 4);
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(10, 16, std::nullopt), 0);
+  // Far from the start of the window the position has no effect
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(3600, 16, 1800), 30);
+  // Last read at 34 secs, the displayed position can be at 24 secs
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(3600, 16, 34), 24);
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(3600, 16, 4), 0);
+}
+
 TEST_F(DASHTreeTest, LiveDelayFromAddon)
 {
   m_kodiProps.emplace("inputstream.adaptive.manifest_config", "{\"live_delay\":8}");

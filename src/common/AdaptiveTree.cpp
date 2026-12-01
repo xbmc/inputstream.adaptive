@@ -113,6 +113,25 @@ namespace adaptive
     m_chaptersSnapshot = std::move(snapshot);
   }
 
+  double AdaptiveTree::GetTimeshiftStartMarginSecs(double windowSecs,
+                                                   double liveDelaySecs,
+                                                   std::optional<double> lastReadSecs)
+  {
+    constexpr double MARGIN_MAX_SECS{30.0};
+    // Samples that the player can have buffered ahead of the displayed position
+    constexpr double PLAYER_BUFFER_SECS{10.0};
+
+    const double margin =
+        std::min({MARGIN_MAX_SECS, windowSecs * 0.25, std::max(windowSecs - liveDelaySecs, 0.0)});
+
+    // The window slides towards the current position, a seek backwards
+    // must not move the playback forward
+    if (lastReadSecs.has_value())
+      return std::min(margin, std::max(*lastReadSecs - PLAYER_BUFFER_SECS, 0.0));
+
+    return margin;
+  }
+
   std::optional<double> AdaptiveTree::GetLiveStartSecs() const
   {
     std::lock_guard<std::mutex> lock(m_liveStartMutex);
