@@ -1417,7 +1417,17 @@ void adaptive::AdaptiveStream::clear()
 
 void adaptive::AdaptiveStream::Dispose()
 {
-  m_segBuffers.Reset();
+  // The worker uses a pointer into the segment buffers while it holds mutexWorker. Stop() does
+  // not keep it out: a worker already waiting for that lock takes it next and prepares a
+  // download, so the buffers must be cleared under the same lock
+  if (thread_data_)
+  {
+    thread_data_->StopDownloads();
+    std::lock_guard<std::mutex> lckWorker(thread_data_->mutexWorker);
+    m_segBuffers.Reset();
+  }
+  else
+    m_segBuffers.Reset();
 
   segment_read_pos_ = 0;
   absolute_position_ = 0;

@@ -14,6 +14,10 @@
 #include "../utils/Utils.h"
 #include "TestHelper.h"
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 #include <gtest/gtest.h>
 
 using namespace UTILS;
@@ -512,6 +516,39 @@ TEST_F(DASHTreeAdaptiveStreamTest, subtitles)
   ReadSegments(testStream, 16, 5);
   EXPECT_EQ(testHelper::downloadList[0], "https://foo.bar/tears-of-steel-multiple-subtitles-12.dash");
   EXPECT_EQ(testHelper::downloadList[4], "https://foo.bar/tears-of-steel-multiple-subtitles-12-12000.dash");
+}
+
+// The download worker holds a pointer into the segment buffers while it owns mutexWorker, and it
+// can take that lock after Stop() has returned. Dispose() must not free the buffers meanwhile.
+TEST_F(DASHTreeAdaptiveStreamTest, DisposeKeepsSegmentBuffersWhileWorkerIsLocked)
+{
+  OpenTestFile("mpd/segtpl_slash_baseurl_slash.mpd", "https://foo.bar/test.mpd");
+  SetTestStream(NewStream(tree->m_periods[0]->GetAdaptationSets()[0].get()));
+  testStream->start_stream();
+  ReadSegments(testStream, 16, 1);
+  testStream->Stop();
+  ASSERT_GT(testStream->GetBufferedSegments(), 0u);
+
+  // Owns the worker lock in place of a worker that was waiting for it while Stop() ran
+  std::unique_lock<std::mutex> lckWorker(testStream->GetWorkerMutex());
+
+  std::atomic<bool> isDisposed{false};
+  std::thread disposer(
+      [this, &isDisposed]
+      {
+        testStream->Dispose();
+        isDisposed = true;
+      });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_FALSE(isDisposed);
+  EXPECT_GT(testStream->GetBufferedSegments(), 0u);
+
+  if (isDisposed)
+    lckWorker.release(); // The mutex is gone together with the thread data, do not unlock it
+  else
+    lckWorker.unlock();
+  disposer.join();
+  EXPECT_EQ(testStream->GetBufferedSegments(), 0u);
 }
 
 TEST_F(DASHTreeTest, CalculateMultipleSegTpl)
