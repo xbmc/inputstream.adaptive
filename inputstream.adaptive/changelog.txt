@@ -1,3 +1,7 @@
+v23.0.1
+- Translations updates from Weblate
+	- en_gb
+
 23.0.0
 - Initial Kodi v23 Q release
 
