@@ -1,3 +1,17 @@
+v23.0.1 (2026-12-08)
+- BREAKING CHANGE: The following DRM properties, deprecated on v22, are no longer supported:
+inputstream.adaptive.license_type
+inputstream.adaptive.license_key
+inputstream.adaptive.license_data
+inputstream.adaptive.server_certificate
+inputstream.adaptive.license_flags
+inputstream.adaptive.pre_init_data
+- Addons that still use DRM deprecated properties must migrate to the new:
+inputstream.adaptive.drm_legacy or inputstream.adaptive.drm, see wiki
+- Property inputstream.adaptive.live_delay is no longer supported, use: inputstream.adaptive.manifest_config
+- Property inputstream.adaptive.original_audio_language is no longer supported, use: inputstream.adaptive.config
+- Properties inputstream.adaptive.license_url, inputstream.adaptive.license_url_append are no longer needed, support removed
+
 23.0.0
 - Initial Kodi v23 Q release
 
