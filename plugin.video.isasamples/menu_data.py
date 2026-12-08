@@ -316,15 +316,15 @@ menu_data = {
                     'common_headers': 'User-Agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0&Origin=https://bitmovin.com&Referer=https://bitmovin.com/&Host=cdn.bitmovin.com',
                 }
             },
-            'Google sintel [key rotation]': {
+            'Shaka firefox-key-rotation [in-band key rotation]': {
                 SI_ENCRYPT: 'DRMWV,KROT',
-                SI_INFO: 'Key rotation every 3 minutes',
+                SI_INFO: 'PSSH and KIDs only in the media segments, video only',
                 SI_CONFIG: {
-                    'manifest_url': 'https://storage.googleapis.com/playerinfra/wv/sintel_3min_rotate.mpd',
+                    'manifest_url': 'https://storage.googleapis.com/shaka-demo-assets/_bugs/firefox-key-rotation/dash.mpd',
                     'license_type': 'com.widevine.alpha',
-                    'license_key': 'https://widevine-proxy.appspot.com/proxy',
-                    'drm_legacy': 'com.widevine.alpha|https://widevine-proxy.appspot.com/proxy',
-                    'drm': '{"com.widevine.alpha": {"license": {"server_url": "https://widevine-proxy.appspot.com/proxy"}}}'
+                    'license_key': 'https://cwip-shaka-proxy.appspot.com/no_auth',
+                    'drm_legacy': 'com.widevine.alpha|https://cwip-shaka-proxy.appspot.com/no_auth',
+                    'drm': '{"com.widevine.alpha": {"license": {"server_url": "https://cwip-shaka-proxy.appspot.com/no_auth"}}}'
                 }
             },
             'Microsoft appleset [CBCS and CENC]': {
