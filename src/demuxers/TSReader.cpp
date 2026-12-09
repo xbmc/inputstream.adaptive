@@ -92,17 +92,22 @@ void TSReader::Reset(bool resetPackets)
 bool TSReader::StartStreaming(AP4_UI32 typeMask)
 {
   m_typeMask = typeMask;
+  bool hasRequestedStream{false};
   // All streams are ON at this place
   for (auto &tsInfo : m_streamInfos)
   {
     if (!(typeMask & (1 << tsInfo.m_streamType)))
       m_AVContext->StopStreaming(tsInfo.m_stream->pid);
     else
+    {
       m_AVContext->StartStreaming(tsInfo.m_stream->pid);
+      hasRequestedStream = true;
+    }
     tsInfo.m_enabled = (typeMask & (1 << tsInfo.m_streamType)) != 0;
     typeMask &= ~(1 << tsInfo.m_streamType);
   }
-  return typeMask == 0;
+  // Segments can lack a requested stream, e.g. ads muxed without audio
+  return hasRequestedStream || m_typeMask == 0;
 }
 
 bool TSReader::GetInformation(kodi::addon::InputstreamInfo& info)
