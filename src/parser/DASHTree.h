@@ -126,6 +126,8 @@ protected:
   uint64_t m_minimumUpdatePeriod{PLAYLIST::NO_VALUE}; // in seconds, NO_VALUE if not set
   std::optional<int64_t> m_clockOffset; // Clock offset in ms, based on UTCTiming element
 
+  bool m_isDynamicToStatic{false}; // Manifest update of a live manifest that turned static
+
   std::string m_locationUrl; // Redirect manifest updates
 };
 } // namespace adaptive

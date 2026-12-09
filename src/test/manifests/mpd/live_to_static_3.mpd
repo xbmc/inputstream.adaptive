@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MPD
+  xmlns="urn:mpeg:dash:schema:mpd:2011"
+  type="static"
+  mediaPresentationDuration="PT34.560S"
+  maxSegmentDuration="PT3S"
+  minBufferTime="PT5S"
+  profiles="urn:mpeg:dash:profile:isoff-live:2011">
+  <Period
+    id="1"
+    start="PT10S"
+    duration="PT34.560S">
+    <BaseURL>dash/</BaseURL>
+    <AdaptationSet
+      id="1"
+      group="1"
+      contentType="audio"
+      lang="de"
+      segmentAlignment="true"
+      audioSamplingRate="48000"
+      mimeType="audio/mp4"
+      codecs="mp4a.40.2"
+      startWithSAP="1">
+      <SegmentTemplate
+        timescale="48000"
+        presentationTimeOffset="86248627200000"
+        initialization="rec-$RepresentationID$.dash"
+        media="rec-$RepresentationID$-$Time$.dash">
+        <SegmentTimeline>
+          <S t="86248627200000" d="138240" r="11" />
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation
+        id="audio=128000"
+        bandwidth="128000">
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet
+      id="2"
+      group="2"
+      contentType="video"
+      par="16:9"
+      segmentAlignment="true"
+      width="960"
+      height="540"
+      sar="1:1"
+      frameRate="25"
+      mimeType="video/mp4"
+      codecs="avc1.64001F"
+      startWithSAP="1">
+      <SegmentTemplate
+        timescale="600"
+        presentationTimeOffset="1078107840000"
+        initialization="rec-$RepresentationID$.dash"
+        media="rec-$RepresentationID$-$Time$.dash">
+        <SegmentTimeline>
+          <S t="1078107840000" d="1728" r="11" />
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation
+        id="video=1500000"
+        bandwidth="1500000"
+        scanType="progressive">
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>
