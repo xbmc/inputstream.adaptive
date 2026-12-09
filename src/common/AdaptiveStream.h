@@ -142,7 +142,7 @@ enum class EVENT_TYPE
     */
     bool IsRequiredCreateMovieAtom();
 
-    bool IsWaitingForSegment() const { return m_isWaitingForSegment; }
+    bool IsWaitingForSegment() const;
 
   protected:
     virtual bool parseIndexRange(PLAYLIST::CRepresentation* rep,
