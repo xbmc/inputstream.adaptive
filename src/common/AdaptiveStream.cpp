@@ -993,6 +993,8 @@ bool adaptive::AdaptiveStream::ensureSegment()
     }
     else if (m_segBuffers.IsEmpty())
     {
+      // May still be set when a live manifest turned VOD
+      m_isWaitingForSegment = false;
       LOG::LogF(LOGDEBUG, "[AS-%u] End of segments", clsId);
       return false;
     }
@@ -1279,6 +1281,12 @@ bool adaptive::AdaptiveStream::seek_time(double seek_seconds)
   UpdateCurrentSegment(*seekSeg);
 
   return true;
+}
+
+bool adaptive::AdaptiveStream::IsWaitingForSegment() const
+{
+  // May still be set when a live manifest turned VOD
+  return m_isWaitingForSegment && m_tree->IsLive();
 }
 
 bool adaptive::AdaptiveStream::OnSampleRequested()

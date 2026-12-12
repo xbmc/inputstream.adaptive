@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MPD
+  xmlns="urn:mpeg:dash:schema:mpd:2011"
+  type="dynamic"
+  availabilityStartTime="2026-12-09T20:00:00Z"
+  publishTime="2026-12-09T20:00:30Z"
+  minimumUpdatePeriod="PT15S"
+  maxSegmentDuration="PT2S"
+  minBufferTime="PT4S"
+  profiles="urn:mpeg:dash:profile:isoff-live:2011">
+  <Period
+    id="1"
+    start="PT0S">
+    <AdaptationSet
+      id="1"
+      contentType="video"
+      mimeType="video/mp4"
+      codecs="avc1.64001F"
+      width="960"
+      height="540"
+      startWithSAP="1">
+      <SegmentTemplate
+        timescale="1000"
+        duration="2000"
+        startNumber="1"
+        initialization="rec-$RepresentationID$.dash"
+        media="rec-$RepresentationID$-$Number$.dash">
+      </SegmentTemplate>
+      <Representation
+        id="video=1500000"
+        bandwidth="1500000">
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

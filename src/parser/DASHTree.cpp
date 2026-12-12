@@ -123,6 +123,13 @@ std::string RequestUTCTiming(const std::string& url, CURL::RequestType reqType)
 adaptive::CDashTree::CDashTree(const CDashTree& left) : AdaptiveTree(left)
 {
   m_clockOffset = left.m_clockOffset;
+
+  if (left.m_isLive)
+  {
+    // Keep the live time origin, a static update may not provide it
+    m_isUpdateOfLive = true;
+    available_time_ = left.available_time_;
+  }
 }
 
 void adaptive::CDashTree::Configure(CHOOSER::IRepresentationChooser* reprChooser,
@@ -305,13 +312,14 @@ void adaptive::CDashTree::ParseTagPeriod(pugi::xml_node nodePeriod, const std::s
   std::string_view start = XML::GetAttrib(nodePeriod, "start");
   if (!start.empty())
     period->SetStart(static_cast<uint64_t>(XML::ParseDuration(start) * 1000) + available_time_);
-  else if (m_isLive)
+  else if (m_isLive || m_isUpdateOfLive)
   {
     // "start" attribute on first period is mandatory on dynamic manifest type to help mapping periods on updates
     // on subsequent periods it can be determined
     if (m_periods.empty())
     {
-      LOG::LogF(LOGWARNING, "Period ID \"%s\" has no \"start\" attribute, assumed 0.", period->GetId().c_str());
+      if (m_isLive)
+        LOG::LogF(LOGWARNING, "Period ID \"%s\" has no \"start\" attribute, assumed 0.", period->GetId().c_str());
       period->SetStart(available_time_);
     }
     else
@@ -1602,7 +1610,11 @@ void adaptive::CDashTree::OnUpdateSegments()
   m_manifestRespHeaders = resp.headers;
   m_locationUrl = updateTree->m_locationUrl;
   m_mediaPresDuration = updateTree->m_mediaPresDuration;
-  //! @todo: Live (dynamic) to VOD (static) untested
+
+  // Live (dynamic) to VOD (static), the live presentation has ended
+  const bool isLiveEnded = !updateTree->m_isLive;
+  if (isLiveEnded)
+    LOG::Log(LOGINFO, "Manifest update is static, the live presentation has ended");
 
   std::set<uint64_t> updatedPeriodStarts;
 
@@ -1623,6 +1635,23 @@ void adaptive::CDashTree::OnUpdateSegments()
 
     if (itPeriod == m_periods.end()) // Period dont exist
     {
+      if (isLiveEnded)
+      {
+        // A static manifest lists all periods, only one after the known periods can be new
+        const CPeriod* lastPeriod = m_periods.back().get();
+        const uint64_t lastPeriodDur =
+            std::max(lastPeriod->GetTlDuration(), lastPeriod->GetDuration());
+        if (lastPeriodDur == 0 ||
+            updPeriod->GetStart() <
+                lastPeriod->GetStart() + lastPeriodDur * 1000 / lastPeriod->GetTimescale())
+        {
+          LOG::LogF(LOGWARNING,
+                    "Static manifest update - Period not mapped, skipped (id=%s, start=%llu)",
+                    updPeriod->GetId().c_str(), updPeriod->GetStart());
+          continue;
+        }
+      }
+
       LOG::LogF(LOGDEBUG, "Inserting new Period (id=%s, start=%llu)", updPeriod->GetId().c_str(),
                 updPeriod->GetStart());
 
@@ -1667,7 +1696,9 @@ void adaptive::CDashTree::OnUpdateSegments()
           {
             auto repr = (*itRepr).get();
 
-            if (!repr->GetSegmentTemplate()->HasTimeline() || repr->Timeline().IsEmpty())
+            // Without timeline the live segments are generated, a static update has the final ones
+            if ((!repr->GetSegmentTemplate()->HasTimeline() && !isLiveEnded) ||
+                repr->Timeline().IsEmpty())
             {
               LOG::LogF(LOGDEBUG, "MPD update - No timeline (repr. id \"%s\", period id \"%s\")",
                         repr->GetId().c_str(), period->GetId().c_str());
@@ -1677,6 +1708,14 @@ void adaptive::CDashTree::OnUpdateSegments()
             if (!repr->current_segment_.has_value()) // Representation not used for playback yet
             {
               repr->Timeline().Swap(updRepr->Timeline());
+
+              if (adpSet->GetStreamType() == StreamType::VIDEO ||
+                  adpSet->GetStreamType() == StreamType::AUDIO)
+              {
+                const uint64_t tlDuration = repr->Timeline().GetDuration() *
+                                            period->GetTimescale() / repr->GetTimescale();
+                period->SetTlDuration(tlDuration);
+              }
 
               LOG::LogF(LOGDEBUG, "MPD update - Done (repr. id \"%s\", period id \"%s\")",
                         updRepr->GetId().c_str(), period->GetId().c_str());
@@ -1734,8 +1773,8 @@ void adaptive::CDashTree::OnUpdateSegments()
               if (adpSet->GetStreamType() == StreamType::VIDEO ||
                   adpSet->GetStreamType() == StreamType::AUDIO)
               {
-                const uint64_t tlDuration = updRepr->Timeline().GetDuration() *
-                                            period->GetTimescale() / updRepr->GetTimescale();
+                const uint64_t tlDuration = repr->Timeline().GetDuration() *
+                                            period->GetTimescale() / repr->GetTimescale();
                 period->SetTlDuration(tlDuration);
               }
 
@@ -1767,6 +1806,12 @@ void adaptive::CDashTree::OnUpdateSegments()
         return false;
       });
   m_periods.erase(it, m_periods.end());
+
+  if (isLiveEnded)
+  {
+    m_isLive = false;
+    m_updateInterval = NO_VALUE;
+  }
 
   UpdateTotalTime();
 }

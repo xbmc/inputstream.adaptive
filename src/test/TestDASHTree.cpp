@@ -652,6 +652,116 @@ TEST_F(DASHTreeAdaptiveStreamTest, MisalignedSegmentTimeline)
   EXPECT_EQ(repr->Timeline().GetPos(*repr->current_segment_), 0);
 }
 
+TEST_F(DASHTreeTest, LiveToStaticManifestUpdate)
+{
+  // Static update without availabilityStartTime and period start
+  tree->SetNowTime(1796846430000); // 2026-12-09T20:00:30Z
+  OpenTestFile("mpd/live_to_static_1.mpd");
+
+  EXPECT_EQ(tree->IsLive(), true);
+  ASSERT_EQ(tree->m_periods.size(), 1);
+
+  PLAYLIST::CPeriod* period = tree->m_periods[0].get();
+  PLAYLIST::CRepresentation* repr =
+      period->GetAdaptationSets()[1]->GetRepresentations()[0].get();
+
+  EXPECT_EQ(repr->Timeline().GetSize(), 10);
+
+  // Playback at the last segment of the live timeline
+  repr->current_segment_ = *repr->Timeline().GetBack();
+  const uint64_t currentSegPts = repr->current_segment_->startPTS_;
+  EXPECT_EQ(tree->IsLastSegment(period, repr, repr->current_segment_), false);
+
+  tree->RunManifestUpdate("mpd/live_to_static_2.mpd");
+
+  EXPECT_EQ(tree->IsLive(), false);
+  EXPECT_EQ(tree->HasManifestUpdates(), false);
+
+  ASSERT_EQ(tree->m_periods.size(), 1);
+  EXPECT_EQ(tree->m_periods[0].get(), period);
+  EXPECT_EQ(period->GetDuration(), 34560);
+  EXPECT_EQ(period->GetTlDuration(), 34560);
+  EXPECT_EQ(tree->m_totalTime, 34560);
+
+  EXPECT_EQ(repr->Timeline().GetSize(), 12);
+  EXPECT_EQ(repr->current_segment_->startPTS_, currentSegPts);
+  EXPECT_EQ(repr->Timeline().GetPos(*repr->current_segment_), 9);
+  EXPECT_EQ(tree->IsLastSegment(period, repr, repr->current_segment_), false);
+  EXPECT_EQ(tree->IsLastSegment(period, repr, *repr->Timeline().GetBack()), true);
+}
+
+TEST_F(DASHTreeTest, LiveToStaticManifestUpdateUnmappedPeriod)
+{
+  // Static update with a period that cannot be mapped to the live one
+  tree->SetNowTime(1796846430000); // 2026-12-09T20:00:30Z
+  OpenTestFile("mpd/live_to_static_1.mpd");
+
+  PLAYLIST::CPeriod* period = tree->m_periods[0].get();
+  PLAYLIST::CRepresentation* repr =
+      period->GetAdaptationSets()[1]->GetRepresentations()[0].get();
+  repr->current_segment_ = *repr->Timeline().GetBack();
+
+  tree->RunManifestUpdate("mpd/live_to_static_3.mpd");
+
+  EXPECT_EQ(tree->IsLive(), false);
+  ASSERT_EQ(tree->m_periods.size(), 1);
+  EXPECT_EQ(tree->m_periods[0].get(), period);
+
+  EXPECT_EQ(repr->Timeline().GetSize(), 10);
+  EXPECT_EQ(tree->IsLastSegment(period, repr, repr->current_segment_), true);
+}
+
+TEST_F(DASHTreeTest, LiveToStaticManifestUpdateNewPeriod)
+{
+  // Static update with a period after the known ones
+  tree->SetNowTime(1796846430000); // 2026-12-09T20:00:30Z
+  OpenTestFile("mpd/live_to_static_1.mpd");
+
+  PLAYLIST::CPeriod* period = tree->m_periods[0].get();
+  PLAYLIST::CRepresentation* repr =
+      period->GetAdaptationSets()[1]->GetRepresentations()[0].get();
+  repr->current_segment_ = *repr->Timeline().GetBack();
+
+  tree->RunManifestUpdate("mpd/live_to_static_4.mpd");
+
+  EXPECT_EQ(tree->IsLive(), false);
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  EXPECT_EQ(tree->m_periods[0].get(), period);
+  EXPECT_EQ(repr->Timeline().GetSize(), 12);
+  EXPECT_EQ(tree->m_periods[1]->GetId(), "2");
+  EXPECT_EQ(tree->m_periods[1]->GetStart(), period->GetStart() + 34560);
+}
+
+TEST_F(DASHTreeTest, LiveToStaticManifestUpdateSegTemplate)
+{
+  // SegmentTemplate without timeline, the static update has the final segments
+  tree->SetNowTime(1796846430000); // 2026-12-09T20:00:30Z
+  OpenTestFile("mpd/live_to_static_tpl_1.mpd");
+
+  PLAYLIST::CPeriod* period = tree->m_periods[0].get();
+  PLAYLIST::CRepresentation* repr =
+      period->GetAdaptationSets()[0]->GetRepresentations()[0].get();
+
+  const size_t liveSize = repr->Timeline().GetSize();
+  ASSERT_GT(liveSize, 0);
+  ASSERT_LT(liveSize, 20);
+
+  repr->current_segment_ = *repr->Timeline().GetBack();
+  const uint64_t currentSegPts = repr->current_segment_->startPTS_;
+  const uint64_t currentSegNumber = repr->current_segment_->m_number;
+
+  tree->RunManifestUpdate("mpd/live_to_static_tpl_2.mpd");
+
+  EXPECT_EQ(tree->IsLive(), false);
+  ASSERT_EQ(tree->m_periods.size(), 1);
+  EXPECT_EQ(repr->Timeline().GetSize(), 20);
+  EXPECT_EQ(repr->current_segment_->startPTS_, currentSegPts);
+  EXPECT_EQ(repr->current_segment_->m_number, currentSegNumber);
+  EXPECT_EQ(repr->Timeline().GetBack()->m_number, 20);
+  EXPECT_EQ(period->GetTlDuration(), 40000);
+  EXPECT_EQ(tree->IsLastSegment(period, repr, *repr->Timeline().GetBack()), true);
+}
+
 TEST_F(DASHTreeTest, AdaptionSetSwitching)
 {
   OpenTestFile("mpd/adaptation_set_switching.mpd");
