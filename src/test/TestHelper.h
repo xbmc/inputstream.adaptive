@@ -69,6 +69,10 @@ public:
   }
   virtual bool DownloadSegment(const DownloadInfo& downloadInfo) override;
 
+  // For teardown tests: the lock the download worker owns while it uses the segment buffers
+  std::mutex& GetWorkerMutex() { return thread_data_->mutexWorker; }
+  size_t GetBufferedSegments() const { return m_segBuffers.GetSize(); }
+
 protected:
   virtual bool Download(const DownloadInfo& downloadInfo, std::vector<uint8_t>& data) override;
 };

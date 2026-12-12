@@ -225,7 +225,12 @@ enum class EVENT_TYPE
 
       ~THREADDATA()
       {
-        m_isThreadExit = true;
+        // Set under the lock the worker waits with, otherwise the notify can fall between the
+        // worker's test of the flag and its sleep, and the join below never returns
+        {
+          std::lock_guard<std::mutex> lckWorker(mutexWorker);
+          m_isThreadExit = true;
+        }
         cvState.notify_all();
 
         if (m_downloadThread.joinable())
@@ -259,7 +264,7 @@ enum class EVENT_TYPE
 
     private:
       std::thread m_downloadThread;
-      bool m_isThreadExit{false};
+      std::atomic<bool> m_isThreadExit{false};
       std::atomic<ThState> m_state = ThState::STOPPED;
     };
     THREADDATA* thread_data_{nullptr};
