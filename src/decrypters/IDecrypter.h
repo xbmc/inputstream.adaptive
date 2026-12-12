@@ -18,7 +18,11 @@
 #include <optional>
 #include <string_view>
 
+#ifdef INPUTSTREAM_TEST_BUILD
+#include "test/KodiStubs.h"
+#else
 #include <kodi/addon-instance/VideoCodec.h>
+#endif
 
 class Adaptive_CencSingleSampleDecrypter;
 enum class CryptoMode;
