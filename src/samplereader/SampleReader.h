@@ -21,6 +21,7 @@
 #include <kodi/addon-instance/Inputstream.h>
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <future>
@@ -61,6 +62,14 @@ public:
   virtual bool Initialize(SESSION::CStream* stream) { return true; }
 
   virtual std::vector<DRM::DRMInfo> GetInitDRMInfo() { return {}; }
+
+  /*!
+   * \brief Get the PSSH data of the specified DRM from the first media segment.
+   *        To be called just after GetInitDRMInfo, before reading samples.
+   * \param systemId The DRM system ID
+   * \return The PSSH data (Data field of the PSSH box), empty if not found
+   */
+  virtual std::vector<uint8_t> GetMediaSegmentPsshData(const uint8_t* systemId) { return {}; }
 
   virtual void SetDecrypter(std::shared_ptr<DRM::DRMSession> drmSession)
   {
@@ -138,12 +147,17 @@ public:
   }
 
   /*!
-   * \brief Wait for the asynchronous ReadSample to complete
+   * \brief Wait for the asynchronous ReadSample to complete, the sample read is going to be
+   *        discarded (e.g. stop or seek) so a wait for the decryption key is aborted
    */
   void WaitReadSampleAsyncComplete()
   {
     if (m_readSampleAsyncState.valid())
+    {
+      m_isReadAborted = true;
       m_readSampleAsyncState.wait();
+      m_isReadAborted = false;
+    }
   }
 
   /*!
@@ -162,6 +176,7 @@ public:
 
 protected:
   SampleReaderObserver* m_observer{nullptr};
+  std::atomic<bool> m_isReadAborted{false};
 
 private:
   std::future<AP4_Result> m_readSampleAsyncState;
