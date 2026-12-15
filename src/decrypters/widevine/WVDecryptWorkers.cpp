@@ -9,6 +9,7 @@
 #include "WVDecryptWorkers.h"
 
 #include <algorithm>
+#include <exception>
 
 namespace
 {
@@ -19,8 +20,18 @@ CWVDecryptWorkers::CWVDecryptWorkers()
 {
   const unsigned int count = std::clamp(std::thread::hardware_concurrency(), 1U, MAX_THREADS);
 
-  for (unsigned int i = 0; i < count; ++i)
-    m_threads.emplace_back(&CWVDecryptWorkers::Process, this);
+  m_threads.reserve(count);
+  try
+  {
+    for (unsigned int i = 0; i < count; ++i)
+      m_threads.emplace_back(&CWVDecryptWorkers::Process, this);
+  }
+  catch (const std::exception&)
+  {
+    // Continue with the threads that have been started, if any
+    if (m_threads.empty())
+      throw;
+  }
 }
 
 CWVDecryptWorkers::~CWVDecryptWorkers()
@@ -34,7 +45,7 @@ CWVDecryptWorkers::~CWVDecryptWorkers()
     thread.join();
 }
 
-void CWVDecryptWorkers::Run(size_t jobs, const std::function<void(size_t)>& func)
+bool CWVDecryptWorkers::Run(size_t jobs, const std::function<void(size_t)>& func)
 {
   std::lock_guard<std::mutex> runLock(m_runMutex);
   std::unique_lock<std::mutex> lock(m_mutex);
@@ -42,9 +53,11 @@ void CWVDecryptWorkers::Run(size_t jobs, const std::function<void(size_t)>& func
   m_jobs = jobs;
   m_next = 0;
   m_pending = jobs;
+  m_isFailed = false;
   m_wake.notify_all();
   m_done.wait(lock, [this] { return m_pending == 0; });
   m_func = nullptr;
+  return !m_isFailed;
 }
 
 void CWVDecryptWorkers::Process()
@@ -59,9 +72,20 @@ void CWVDecryptWorkers::Process()
     const size_t job = m_next++;
     const auto& func = *m_func;
     lock.unlock();
-    func(job);
+    bool isFailed{false};
+    try
+    {
+      func(job);
+    }
+    catch (...)
+    {
+      // An exception must not leave the thread, Run reports the failure
+      isFailed = true;
+    }
     lock.lock();
 
+    if (isFailed)
+      m_isFailed = true;
     if (--m_pending == 0)
       m_done.notify_all();
   }
