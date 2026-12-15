@@ -137,6 +137,11 @@ std::string ADP::SETTINGS::CCompSettings::GetDecrypterPath() const
   return kodi::vfs::TranslateSpecialProtocol(kodi::addon::GetSettingString("DECRYPTERPATH"));
 }
 
+bool ADP::SETTINGS::CCompSettings::IsWidevineMultiThread() const
+{
+  return kodi::addon::GetSettingBoolean("widevine.multithread");
+}
+
 bool ADP::SETTINGS::CCompSettings::IsDebugLicense() const
 {
   return GetCacheBool("debug.save.license");

@@ -72,6 +72,7 @@ public:
 
   bool IsDisableSecureDecoder() const;
   std::string GetDecrypterPath() const; // Widevine decrypter binary path
+  bool IsWidevineMultiThread() const; // Decrypt Widevine samples on several threads
 
   bool IsDebugLicense() const;
   bool IsDebugManifest() const;
