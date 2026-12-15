@@ -23,6 +23,9 @@
 class ATTR_DLL_LOCAL CWVDecryptWorkers
 {
 public:
+  /*!
+   * \brief Start the threads. Throws an exception if not a single thread can be started.
+   */
   CWVDecryptWorkers();
   ~CWVDecryptWorkers();
 
@@ -31,8 +34,9 @@ public:
 
   /*!
    * \brief Call func(0) ... func(jobs - 1) on the workers and wait until all calls have returned.
+   * \return False if a call was ended by an exception, otherwise true.
    */
-  void Run(size_t jobs, const std::function<void(size_t)>& func);
+  bool Run(size_t jobs, const std::function<void(size_t)>& func);
 
 private:
   void Process();
@@ -46,5 +50,6 @@ private:
   size_t m_jobs{0};
   size_t m_next{0};
   size_t m_pending{0};
+  bool m_isFailed{false};
   bool m_stop{false};
 };

@@ -581,9 +581,19 @@ cdm::Status CWVCencSingleSampleDecrypter::DecryptParts(const uint8_t* iv,
   std::atomic<cdm::Status> result{cdm::Status::kSuccess};
 
   if (!m_workers)
-    m_workers = std::make_unique<CWVDecryptWorkers>();
+  {
+    try
+    {
+      m_workers = std::make_unique<CWVDecryptWorkers>();
+    }
+    catch (const std::exception& e)
+    {
+      LOG::LogF(LOGERROR, "Cannot start the decryption threads: %s", e.what());
+      return cdm::Status::kDecryptError;
+    }
+  }
 
-  m_workers->Run(
+  const bool isCompleted = m_workers->Run(
       parts,
       [&](size_t part)
       {
@@ -623,7 +633,7 @@ cdm::Status CWVCencSingleSampleDecrypter::DecryptParts(const uint8_t* iv,
           result = status;
       });
 
-  return result;
+  return isCompleted ? result.load() : cdm::Status::kDecryptError;
 }
 
 /*----------------------------------------------------------------------
