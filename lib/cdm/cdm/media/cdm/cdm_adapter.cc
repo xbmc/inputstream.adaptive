@@ -166,6 +166,8 @@ cdm::VideoDecoderConfig_2 ToVideoDecoderConfig_2(
 /*******************************         CdmAdapter        ****************************************/
 
 
+thread_local cdm::Buffer* CdmAdapter::active_buffer_{nullptr};
+
 CdmAdapter::CdmAdapter(
   const std::string& key_system,
   const std::string& cdm_path,
@@ -465,8 +467,24 @@ cdm::Status CdmAdapter::Decrypt(const cdm::InputBuffer_2& encrypted_buffer,
   //widewine stopps if some seconds (5??) are fetched too fast
   //std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
-  std::lock_guard<std::mutex> lock(decrypt_mutex_);
+  std::lock_guard<std::shared_mutex> lock(decrypt_mutex_);
 
+  return DecryptUnlocked(encrypted_buffer, decrypted_buffer, streamType);
+}
+
+cdm::Status CdmAdapter::DecryptConcurrent(const cdm::InputBuffer_2& encrypted_buffer,
+                                          cdm::DecryptedBlock* decrypted_buffer,
+                                          cdm::StreamType streamType)
+{
+  std::shared_lock<std::shared_mutex> lock(decrypt_mutex_);
+
+  return DecryptUnlocked(encrypted_buffer, decrypted_buffer, streamType);
+}
+
+cdm::Status CdmAdapter::DecryptUnlocked(const cdm::InputBuffer_2& encrypted_buffer,
+                                        cdm::DecryptedBlock* decrypted_buffer,
+                                        cdm::StreamType streamType)
+{
   active_buffer_ = decrypted_buffer->DecryptedBuffer();
   cdm::Status ret{cdm::Status::kDecryptError};
 
@@ -538,7 +556,7 @@ void CdmAdapter::ResetDecoder(cdm::StreamType decoder_type)
 cdm::Status CdmAdapter::DecryptAndDecodeFrame(const cdm::InputBuffer_2& encrypted_buffer,
   CdmVideoFrame* video_frame)
 {
-  std::lock_guard<std::mutex> lock(decrypt_mutex_);
+  std::lock_guard<std::shared_mutex> lock(decrypt_mutex_);
   cdm::Status ret(cdm::kDeferredInitialization);
 
   if (cdm12_)
@@ -555,7 +573,7 @@ cdm::Status CdmAdapter::DecryptAndDecodeFrame(const cdm::InputBuffer_2& encrypte
 cdm::Status CdmAdapter::DecryptAndDecodeSamples(const cdm::InputBuffer_2& encrypted_buffer,
   cdm::AudioFrames* audio_frames)
 {
-  std::lock_guard<std::mutex> lock(decrypt_mutex_);
+  std::lock_guard<std::shared_mutex> lock(decrypt_mutex_);
   if (cdm12_)
     return cdm12_->DecryptAndDecodeSamples(encrypted_buffer, audio_frames);
   else if (cdm11_)
