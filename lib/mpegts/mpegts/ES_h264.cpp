@@ -213,6 +213,10 @@ int ES_h264::Parse_H264(uint32_t startcode, int buf_ptr, bool &complete)
   int len = es_len - buf_ptr;
   uint8_t *buf = es_buf + buf_ptr;
 
+  // Keep the Annex B zero_byte with the next access unit so its start code
+  // does not inherit the previous packet's timestamp.
+  const size_t nextFrameStart = buf_ptr - (buf_ptr >= 5 && es_buf[buf_ptr - 5] == 0 ? 5 : 4);
+
   switch(startcode & 0x9f)
   {
   case 1:
@@ -240,7 +244,7 @@ int ES_h264::Parse_H264(uint32_t startcode, int buf_ptr, bool &complete)
     if (es_found_frame && IsFirstVclNal(vcl))
     {
       complete = true;
-      es_consumed = buf_ptr - 4;
+      es_consumed = nextFrameStart;
       return -1;
     }
 
@@ -267,7 +271,7 @@ int ES_h264::Parse_H264(uint32_t startcode, int buf_ptr, bool &complete)
     if (es_found_frame)
     {
       complete = true;
-      es_consumed = buf_ptr - 4;
+      es_consumed = nextFrameStart;
       return -1;
     }
     break;
@@ -277,7 +281,7 @@ int ES_h264::Parse_H264(uint32_t startcode, int buf_ptr, bool &complete)
     if (es_found_frame)
     {
       complete = true;
-      es_consumed = buf_ptr - 4;
+      es_consumed = nextFrameStart;
       return -1;
     }
     // TODO: how big is SPS?
@@ -296,7 +300,7 @@ int ES_h264::Parse_H264(uint32_t startcode, int buf_ptr, bool &complete)
     if (es_found_frame)
     {
       complete = true;
-      es_consumed = buf_ptr - 4;
+      es_consumed = nextFrameStart;
       return -1;
     }
     // TODO: how big is PPS
@@ -312,7 +316,7 @@ int ES_h264::Parse_H264(uint32_t startcode, int buf_ptr, bool &complete)
     if (es_found_frame && (p_pts != PTS_UNSET))
     {
       complete = true;
-      es_consumed = buf_ptr - 4;
+      es_consumed = nextFrameStart;
       return -1;
     }
     break;
@@ -335,7 +339,7 @@ int ES_h264::Parse_H264(uint32_t startcode, int buf_ptr, bool &complete)
     if (es_found_frame)
     {
       complete = true;
-      es_consumed = buf_ptr - 4;
+      es_consumed = nextFrameStart;
       return -1;
     }
     break;

@@ -128,6 +128,8 @@ void ES_hevc::Parse_HEVC(int buf_ptr, unsigned int NumBytesInNalUnit, bool &comp
   hdr.nuh_layer_id    = (header &  0x1f8) >> 3;
   hdr.nuh_temporal_id = (header &    0x7) - 1;
 
+  const size_t nextFrameStart = buf_ptr - (buf_ptr >= 4 && es_buf[buf_ptr - 4] == 0 ? 4 : 3);
+
   if (hdr.nal_unit_type <= NAL_CRA_NUT)
   {
     if (m_NeedSPS || m_NeedPPS)
@@ -143,7 +145,7 @@ void ES_hevc::Parse_HEVC(int buf_ptr, unsigned int NumBytesInNalUnit, bool &comp
     if (es_found_frame && IsFirstVclNal(vcl))
     {
       complete = true;
-      es_consumed = buf_ptr - 3;
+      es_consumed = nextFrameStart;
       return;
     }
 
@@ -178,7 +180,7 @@ void ES_hevc::Parse_HEVC(int buf_ptr, unsigned int NumBytesInNalUnit, bool &comp
       if (es_found_frame)
       {
         complete = true;
-        es_consumed = buf_ptr - 3;
+        es_consumed = nextFrameStart;
         return;
       }
       Parse_SPS(buf, NumBytesInNalUnit, hdr);
@@ -192,7 +194,7 @@ void ES_hevc::Parse_HEVC(int buf_ptr, unsigned int NumBytesInNalUnit, bool &comp
       if (es_found_frame)
       {
         complete = true;
-        es_consumed = buf_ptr - 3;
+        es_consumed = nextFrameStart;
         return;
       }
       Parse_PPS(buf, NumBytesInNalUnit);
@@ -205,7 +207,7 @@ void ES_hevc::Parse_HEVC(int buf_ptr, unsigned int NumBytesInNalUnit, bool &comp
       if (es_found_frame && (p_pts != PTS_UNSET))
       {
         complete = true;
-        es_consumed = buf_ptr - 3;
+        es_consumed = nextFrameStart;
       }
       break;
 
@@ -224,7 +226,7 @@ void ES_hevc::Parse_HEVC(int buf_ptr, unsigned int NumBytesInNalUnit, bool &comp
       if (es_found_frame)
       {
         complete = true;
-        es_consumed = buf_ptr - 3;
+        es_consumed = nextFrameStart;
       }
       break;
 
