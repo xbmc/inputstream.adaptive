@@ -1,7 +1,5 @@
 cmake_minimum_required(VERSION 3.18...4.0)
 
-set(CMAKE_CXX_STANDARD 20)
-
 add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/MP>)
 
 project(inputstream.adaptive)
