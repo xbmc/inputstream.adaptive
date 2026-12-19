@@ -34,8 +34,8 @@ class CRepresentation;
 class ATTR_DLL_LOCAL CAdaptationSet : public CCommonSegAttribs, public CCommonAttribs
 {
 public:
-  CAdaptationSet(CPeriod* parent = nullptr) : CCommonSegAttribs(parent), CCommonAttribs() {}
-  ~CAdaptationSet() {}
+  CAdaptationSet(CPeriod* parent = nullptr);
+  ~CAdaptationSet() override;
 
   // Share Period common attribs
   static std::unique_ptr<CAdaptationSet> MakeUniquePtr(CPeriod* parent = nullptr)
