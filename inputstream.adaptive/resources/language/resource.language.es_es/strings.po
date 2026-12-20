@@ -5,7 +5,7 @@
 msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: translations@kodi.tv\n"
-"PO-Revision-Date: 2026-02-26 17:22+0000\n"
+"PO-Revision-Date: 2026-12-20 11:45+0000\n"
 "Last-Translator: Alfonso Cachero <alfonso.cachero@gmail.com>\n"
 "Language-Team: Spanish (Spain) <https://kodi.weblate.cloud/projects/kodi-add-ons-videoplayer-inputstream/inputstream-adaptive/es_es/>\n"
 "Language: es_es\n"
@@ -13,7 +13,7 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
-"X-Generator: Weblate 5.16.1\n"
+"X-Generator: Weblate 2026.12.2\n"
 
 msgctxt "Addon Summary"
 msgid "InputStream client for adaptive streams"
@@ -21,7 +21,7 @@ msgstr "Cliente InputStream para transmisiones adaptativas"
 
 msgctxt "Addon Description"
 msgid "InputStream client for adaptive streams. Common streaming protocols such as MPEG-DASH, HLS and Microsoft Smooth Streaming are supported.[CR][CR]The add-on also has support for DRM protected streams, such as Google Widevine, Microsoft PlayReady and others.[CR][CR]For documentation visit: https://github.com/xbmc/inputstream.adaptive"
-msgstr "Cliente InputStream para transmisiones de datos adaptativos. Se admiten protocolos de transmisión comunes como MPEG-DASH, HLS y Microsoft Smooth Streaming.[CR][CR]El complemento también es compatible con transmisiones protegidas por DRM, como Google Widevine, Microsoft PlayReady y otros.[CR][CR]Para consultar la documentación, visite: https://github.com/xbmc/inputstream.adaptive"
+msgstr "Cliente InputStream para transmisiones de datos adaptativos. Se admiten protocolos de transmisión comunes como MPEG-DASH, HLS y Microsoft Smooth Streaming.[CR][CR]El Addon también es compatible con transmisiones protegidas por DRM, como Google Widevine, Microsoft PlayReady y otros.[CR][CR]Documentación: https://github.com/xbmc/inputstream.adaptive"
 
 #. Category title
 msgctxt "#30100"
@@ -93,7 +93,7 @@ msgstr "Deshabilitar decodificador seguro"
 #. Description of setting with label #30122
 msgctxt "#30123"
 msgid "Some Android devices defined as Widevine L1, may not work properly, which may result in a black screen during playback. In this case try to enable it. This setting may be overridden by the video add-on used."
-msgstr "Algunos dispositivos Android Widevine L1 pueden funcionar incorrectamente, causando una pantalla en negro durante la reproducción. En este caso intenta habilitarlo. Este ajuste puede ser cambiado por el addon de vídeo usado."
+msgstr "Algunos dispositivos Android Widevine L1 pueden funcionar incorrectamente, causando una pantalla en negro durante la reproducción. En este caso, conviene activarlo. Este ajuste puede ser cambiado por el Addon de vídeo usado."
 
 # empty strings from id 30124 to 30155
 #. Item list value of setting with label #30117
@@ -148,7 +148,7 @@ msgstr "Determinar automáticamente ancho de banda inicial"
 #. Description of setting with label #30168
 msgctxt "#30169"
 msgid "If enabled, the bandwidth will be determined by the first download, however it may not be accurate. If the video quality at the start of playback is too low try disabling it."
-msgstr "Si está activado, el ancho de banda lo determinará la primera descarga; sin embargo, es posible que no sea exacto. Si la calidad del vídeo al inicio de la reproducción es demasiado baja, intente desactivarlo."
+msgstr "Si está activado, el ancho de banda lo determinará la primera descarga; sin embargo, es posible que no sea exacto. Si la calidad del vídeo al inicio de la reproducción es demasiado baja, conviene desactivarlo."
 
 msgctxt "#30170"
 msgid "Initial bandwidth (Kbps)"
@@ -176,7 +176,7 @@ msgstr "Tipo de selección de transmisión"
 #. Description of setting with label #30174
 msgctxt "#30175"
 msgid "Set how the audio / video streams quality will be chosen during playback. This setting may be overridden by the video add-on used. See Wiki for more information."
-msgstr "Establezca cómo se elegirá la calidad de las transmisiones de audio y vídeo durante la reproducción. Esta configuración puede ser anulada por el complemento de vídeo utilizado. Consulte la Wiki para obtener más información."
+msgstr "Establece cómo se elegirá la calidad de las transmisiones de audio y vídeo durante la reproducción. Esta configuración puede ser anulada por el Addon de vídeo utilizado. Ver la Wiki para obtener más información."
 
 #. Item list value of setting with label #30174
 msgctxt "#30176"
@@ -186,7 +186,7 @@ msgstr "Adaptativo (por defecto)"
 #. Item list value of setting with label #30174
 msgctxt "#30177"
 msgid "Manual OSD"
-msgstr "OSD manual"
+msgstr "OSD Manual"
 
 #. Item list value of setting with label #30174
 msgctxt "#30178"
@@ -337,12 +337,12 @@ msgstr "Guarda los datos de la licencia, por ejemplo: datos iniciales, datos de 
 #. Setting to enable verbose debug
 msgctxt "#30242"
 msgid "Enable verbose debug"
-msgstr "Activar registro detallado"
+msgstr "Activar depuración detallada"
 
 #. Description of setting with label #30242
 msgctxt "#30243"
 msgid "Verbose debugging can be useful for debugging components, but in some cases it may expose sensitive information in the log."
-msgstr "El registro detallado puede ser útil para analizar fallos de componentes, pero en algunos casos expone información sensible en el registro."
+msgstr "La depuración detallada puede ser útil para depurar componentes, pero en algunos casos puede exponer información sensible en el registro."
 
 # empty strings reserved for settings from id 30244 to 30299
 #. A GUI window title, "InputStream Adaptive" its the add-on name, not to be translated
@@ -359,7 +359,7 @@ msgstr "No se puede reproducir el flujo.{[CR]Error: {error-details}}"
 
 msgctxt "#30302"
 msgid "The decryptor path is not set in the add-on settings."
-msgstr "No se ha configurado la ruta del desencriptador en los ajustes del Add-on."
+msgstr "No se ha configurado la ruta del desencriptador en los ajustes del Addon."
 
 msgctxt "#30303"
 msgid "A problem occurred with the DRM decryptor."
@@ -367,11 +367,11 @@ msgstr "Ocurrió un problema con el desencriptador DRM."
 
 msgctxt "#30304"
 msgid "Cannot load Widevine CDM library."
-msgstr "No se puede cargar la librería Widevine CDM."
+msgstr "No se puede cargar la biblioteca Widevine CDM."
 
 msgctxt "#30305"
 msgid "Cannot initialize Widevine CDM library."
-msgstr "No se puede inicializar la libreria Widevine CDM."
+msgstr "No se puede inicializar la biblioteca Widevine CDM."
 
 msgctxt "#30306"
 msgid "The configuration to play the stream is incomplete or missing."
