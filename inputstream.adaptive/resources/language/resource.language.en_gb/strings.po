@@ -224,7 +224,17 @@ msgctxt "#30204"
 msgid "Decrypter path"
 msgstr ""
 
-#empty strings from id 30205 to 30208
+#. Widevine decrypter setting
+msgctxt "#30205"
+msgid "Decrypt video on several CPU cores"
+msgstr ""
+
+#. Description of setting with label #30205
+msgctxt "#30206"
+msgid "Can solve stuttering or buffering of high bitrate Widevine streams on devices with slow CPU cores, at the cost of a higher CPU usage. Not all Widevine versions may support this, if a problem is detected a single CPU core is used. Takes effect on the next playback."
+msgstr ""
+
+#empty strings from id 30207 to 30208
 
 #. Item list value of setting with label #30172
 msgctxt "#30209"
