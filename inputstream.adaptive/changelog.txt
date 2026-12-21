@@ -1,3 +1,7 @@
+v22.3.25
+- Translations updates from Weblate
+	- es_es
+
 v22.3.24 (2026-11-01)
 - Fix TTML subtitles problem caused by wrong parsing of cue timing
 - Improved audio/video seek with WebM
