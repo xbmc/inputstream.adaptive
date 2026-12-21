@@ -263,6 +263,7 @@ private:
   CHOOSER::IRepresentationChooser* m_reprChooser{nullptr};
 
   std::vector<std::shared_ptr<CStream>> m_streams;
+  std::vector<CStream*> m_readyStreams; // Used by GetNextSample, kept to not reallocate
   std::shared_ptr<CStream> m_timingStream;
 
   bool m_changed{false};
