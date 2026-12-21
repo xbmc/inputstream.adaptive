@@ -18,6 +18,13 @@
 using namespace PLAYLIST;
 using namespace UTILS;
 
+PLAYLIST::CAdaptationSet::CAdaptationSet(CPeriod* parent)
+  : CCommonSegAttribs(parent), CCommonAttribs()
+{
+}
+
+PLAYLIST::CAdaptationSet::~CAdaptationSet() = default;
+
 void PLAYLIST::CAdaptationSet::AddCodecs(std::string_view codecs)
 {
   std::set<std::string> list = STRING::SplitToSet(codecs, ',');
