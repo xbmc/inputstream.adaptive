@@ -21,6 +21,7 @@
 #include <algorithm>
 // #include <cassert>
 #include <chrono>
+#include <cmath>
 
 using namespace PLAYLIST;
 using namespace UTILS;
@@ -112,6 +113,46 @@ namespace adaptive
     m_chaptersSnapshot = std::move(snapshot);
   }
 
+  double AdaptiveTree::GetTimeshiftStartMarginSecs(double windowSecs,
+                                                   double liveDelaySecs,
+                                                   std::optional<double> lastReadSecs)
+  {
+    constexpr double MARGIN_MAX_SECS{30.0};
+    // Samples that the player can have buffered ahead of the displayed position
+    constexpr double PLAYER_BUFFER_SECS{10.0};
+
+    const double margin =
+        std::min({MARGIN_MAX_SECS, windowSecs * 0.25, std::max(windowSecs - liveDelaySecs, 0.0)});
+
+    // The window slides towards the current position, a seek backwards
+    // must not move the playback forward
+    if (lastReadSecs.has_value())
+      return std::min(margin, std::max(*lastReadSecs - PLAYER_BUFFER_SECS, 0.0));
+
+    return margin;
+  }
+
+  std::optional<double> AdaptiveTree::GetLiveStartSecs() const
+  {
+    std::lock_guard<std::mutex> lock(m_liveStartMutex);
+    return m_liveStartSecs;
+  }
+
+  void AdaptiveTree::SetLiveStartSecs(double secs)
+  {
+    std::lock_guard<std::mutex> lock(m_liveStartMutex);
+    m_liveStartSecs = secs;
+  }
+
+  bool AdaptiveTree::MatchLivePtsOffset(double offsetSecs)
+  {
+    std::lock_guard<std::mutex> lock(m_liveStartMutex);
+    if (!m_livePtsOffsetSecs)
+      m_livePtsOffsetSecs = offsetSecs;
+
+    return std::abs(*m_livePtsOffsetSecs - offsetSecs) <= LIVE_PTS_OFFSET_TOLERANCE_SECS;
+  }
+
   void AdaptiveTree::PostOpen()
   {
     SortTree();
@@ -119,12 +160,13 @@ namespace adaptive
 
     // A manifest can provide live delay value, if not so we use our default
     // value of 16 secs, this is needed to ensure an appropriate playback,
-    // an add-on can override the delay to try fix edge use cases
-    uint64_t liveDelay = CSrvBroker::GetKodiProps().GetManifestConfig().liveDelay;
-    if (liveDelay >= 16)
-      m_liveDelay = liveDelay;
-    else if (m_liveDelay < 16)
-      m_liveDelay = 16;
+    // an add-on can override the delay to try fix edge use cases, also with
+    // a lower delay (e.g. for low latency streams with short segments)
+    const uint64_t liveDelay = CSrvBroker::GetKodiProps().GetManifestConfig().liveDelay;
+    if (liveDelay > 0)
+      m_liveDelay = std::max(liveDelay, LIVE_DELAY_MIN_SECS);
+    else if (m_liveDelay < LIVE_DELAY_DEFAULT_SECS)
+      m_liveDelay = LIVE_DELAY_DEFAULT_SECS;
 
     // Build the initial snapshot before the update thread can modify m_periods
     RefreshChaptersSnapshot();

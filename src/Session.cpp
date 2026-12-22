@@ -854,7 +854,11 @@ bool SESSION::CSession::GetNextSample(ISampleReader*& sampleReader)
     ISampleReader* sr{res->GetReader()};
 
     if (sr->PTS() != STREAM_NOPTS_VALUE && m_timingStream.get() == res)
-      m_elapsedTime = PTSToElapsed(sr->PTS(), res) + GetChapterStartTime();
+    {
+      m_elapsedChapterTime = PTSToElapsed(sr->PTS(), res);
+      m_elapsedPeriodIndex = m_adaptiveTree->m_currentPeriod->GetIndex();
+      m_elapsedTime = m_elapsedChapterTime + GetChapterStartTime();
+    }
 
     sampleReader = sr;
     return true;
@@ -881,6 +885,57 @@ bool SESSION::CSession::SeekTime(double seekTime, bool& isError)
 
     if (m_adaptiveTree->m_periods.empty())
       return false;
+
+    // When the timeshift window slides, its oldest segments are removed from the server
+    // while the manifest update is pending, seeking to the very start of the window
+    // can request segments no longer available (e.g. HTTP 404) and stop the playback,
+    // so keep a margin from the start of the window.
+    // The seek time is relative to the start of the oldest period, the margin must be applied
+    // before the period change, the chapter seek time is not applied when it is zero.
+    // It is computed under the update lock, with the same periods as the period selection.
+    if (m_adaptiveTree->IsLive() && !CSrvBroker::GetKodiProps().IsPlayTimeshift() &&
+        m_adaptiveTree->HasSlidingTimeshiftWindow())
+    {
+      // The whole window: the other periods and the media of the current one
+      double windowSecs = static_cast<double>(GetMediaDurationMs()) / 1000;
+      // Start of the period of the last read sample, it can differ from the current period
+      // after a chapter change, until the first sample of the new period is read
+      std::optional<double> elapsedPeriodStartSecs;
+      double periodStartSecs{0};
+      for (const auto& period : m_adaptiveTree->m_periods)
+      {
+        if (m_elapsedPeriodIndex.has_value() && period->GetIndex() == *m_elapsedPeriodIndex)
+          elapsedPeriodStartSecs = periodStartSecs;
+
+        const double periodSecs =
+            period->GetTimescale() > 0
+                ? static_cast<double>(period->GetTlDuration()) / period->GetTimescale()
+                : 0;
+        periodStartSecs += periodSecs;
+        if (period.get() != m_adaptiveTree->m_currentPeriod)
+          windowSecs += periodSecs;
+      }
+
+      // m_elapsedTime has the chapter start of the last read, it moves when the oldest
+      // period is removed. When the period of the last read has been removed,
+      // the position is unknown and the margin is kept
+      std::optional<double> lastReadSecs;
+      if (m_elapsedTime > 0 && elapsedPeriodStartSecs.has_value())
+      {
+        lastReadSecs =
+            static_cast<double>(m_elapsedChapterTime) / STREAM_TIME_BASE + *elapsedPeriodStartSecs;
+      }
+
+      const double margin = AdaptiveTree::GetTimeshiftStartMarginSecs(
+          windowSecs, static_cast<double>(m_adaptiveTree->m_liveDelay), lastReadSecs);
+
+      if (seekTime < margin)
+      {
+        LOG::Log(LOGDEBUG, "SeekTime: keep a margin of %.1f secs from the timeshift window start",
+                 margin);
+        seekTime = margin;
+      }
+    }
 
     double chapterTime{0};
     auto pi = m_adaptiveTree->m_periods.cbegin();
@@ -911,12 +966,12 @@ bool SESSION::CSession::SeekTime(double seekTime, bool& isError)
 
   if (m_adaptiveTree->IsLive())
   {
-    double delayPtsSecs =
-        (static_cast<double>(GetMediaDurationMs()) / 1000) - m_adaptiveTree->m_liveDelay;
+    const double windowSecs = static_cast<double>(GetMediaDurationMs()) / 1000;
+    const double delayPtsSecs = windowSecs - m_adaptiveTree->m_liveDelay;
 
     // Check to avoid seek into live delay duration portion, to allow an appropriate live buffering
     if (seekTime > delayPtsSecs)
-      seekTime = delayPtsSecs;
+      seekTime = std::max(delayPtsSecs, 0.0);
   }
 
   // Helper lambda to perform the seek on stream reader

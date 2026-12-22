@@ -126,6 +126,13 @@ protected:
     return new TestAdaptiveStream(tree, adp, initialRepr);
   }
 
+  void StartStream(TestAdaptiveStream* stream)
+  {
+    stream->start_stream();
+    // prevent race condition leading to deadlock, see ReadSegments
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
   void ReadSegments(TestAdaptiveStream* stream,
                     uint32_t bytesToRead,
                     uint32_t reads)
@@ -698,6 +705,257 @@ TEST_F(DASHTreeTest, SuggestedPresentationDelay)
 {
   OpenTestFile("mpd/segtpl_spd.mpd", "https://foo.bar/segtpl_spd.mpd");
   EXPECT_EQ(tree->m_liveDelay, 32);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartExactSegmentDurations)
+{
+  // Video segments 1000-1029 of 1.92 secs, default live delay of 16 secs
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  EXPECT_EQ(tree->m_liveDelay, 16);
+
+  SetTestStream(NewStream(tree->m_periods[0]->GetAdaptationSets()[0].get()));
+  StartStream(testStream);
+  // Playback starts 9 segments (17.28 secs) from the live edge with segment 1021,
+  // the current segment is the one before
+  auto& currentSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(currentSeg.has_value());
+  EXPECT_EQ(currentSeg->m_number, 1020);
+}
+
+TEST_F(DASHTreeTest, LiveSlidingTimeshiftWindow)
+{
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  EXPECT_TRUE(tree->HasSlidingTimeshiftWindow());
+}
+
+TEST_F(DASHTreeTest, LiveNoTimeshiftBufferDepthNotSliding)
+{
+  // Without the timeShiftBufferDepth attribute the timeshift buffer is infinite
+  OpenTestFile("mpd/segtimeline_live_no_tsb.mpd");
+  EXPECT_TRUE(tree->IsLive());
+  EXPECT_FALSE(tree->HasSlidingTimeshiftWindow());
+}
+
+TEST_F(DASHTreeTest, LiveTimeshiftStartMargin)
+{
+  // 30 secs at most, a quarter of the window, never beyond the live delay limit
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(3600, 16, std::nullopt), 30);
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(60, 16, std::nullopt), 15);
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(20, 16, std::nullopt), 4);
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(10, 16, std::nullopt), 0);
+  // Far from the start of the window the position has no effect
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(3600, 16, 1800), 30);
+  // Last read at 34 secs, the displayed position can be at 24 secs
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(3600, 16, 34), 24);
+  EXPECT_DOUBLE_EQ(adaptive::AdaptiveTree::GetTimeshiftStartMarginSecs(3600, 16, 4), 0);
+}
+
+TEST_F(DASHTreeTest, LiveDelayFromAddon)
+{
+  m_kodiProps.emplace("inputstream.adaptive.manifest_config", "{\"live_delay\":8}");
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  EXPECT_EQ(tree->m_liveDelay, 8);
+}
+
+TEST_F(DASHTreeTest, LiveDelayFromAddonBelowMinimum)
+{
+  m_kodiProps.emplace("inputstream.adaptive.manifest_config", "{\"live_delay\":2}");
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  EXPECT_EQ(tree->m_liveDelay, 4);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartLowDelayShortSegments)
+{
+  // Video segments 1000-1029 of 1.92 secs, 3 segments (5.76 secs) exceed the 4 secs delay
+  m_kodiProps.emplace("inputstream.adaptive.manifest_config", "{\"live_delay\":4}");
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+
+  SetTestStream(NewStream(tree->m_periods[0]->GetAdaptationSets()[0].get()));
+  StartStream(testStream);
+  // Playback starts with segment 1027, the current segment is the one before
+  auto& currentSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(currentSeg.has_value());
+  EXPECT_EQ(currentSeg->m_number, 1026);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartLowDelayMinSegments)
+{
+  // Video segments 1000-1009 of 6 secs, a single segment exceeds the 4 secs delay
+  // but a delay below the default requires at least 3 segments from the live edge
+  m_kodiProps.emplace("inputstream.adaptive.manifest_config", "{\"live_delay\":4}");
+  OpenTestFile("mpd/segtimeline_live_long_segs.mpd");
+
+  SetTestStream(NewStream(tree->m_periods[0]->GetAdaptationSets()[0].get()));
+  StartStream(testStream);
+  // Playback starts with segment 1007, the current segment is the one before
+  auto& currentSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(currentSeg.has_value());
+  EXPECT_EQ(currentSeg->m_number, 1006);
+}
+
+// Segment times of segtimeline_live_short_segs.mpd include the period start (PT1588628086S)
+// and the availabilityStartTime (6 secs)
+constexpr double LIVE_TEST_BASE_SECS = 1588628092.0;
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartSharedByStreams)
+{
+  // Video segments of 1.92 secs and audio segments of 2 secs, both from 2922007 secs
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  auto& adpSets = tree->m_periods[0]->GetAdaptationSets();
+
+  // The video starts first with segment 1021 (2922047.32 secs) and sets the position
+  SetTestStream(NewStream(adpSets[0].get()));
+  StartStream(testStream);
+  ASSERT_TRUE(tree->GetLiveStartSecs().has_value());
+  EXPECT_NEAR(*tree->GetLiveStartSecs(), LIVE_TEST_BASE_SECS + 2922047.32, 0.001);
+
+  // The audio starts with the segment that contains the position, 1020 (2922047-2922049 secs)
+  SetTestStream(NewStream(adpSets[1].get()));
+  StartStream(testStream);
+  auto& currentSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(currentSeg.has_value());
+  EXPECT_EQ(currentSeg->m_number, 1019);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartSharedByStreamsAudioFirst)
+{
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  auto& adpSets = tree->m_periods[0]->GetAdaptationSets();
+
+  // The audio starts first with segment 1020 (2922047 secs) and sets the position
+  SetTestStream(NewStream(adpSets[1].get()));
+  StartStream(testStream);
+  ASSERT_TRUE(tree->GetLiveStartSecs().has_value());
+  EXPECT_NEAR(*tree->GetLiveStartSecs(), LIVE_TEST_BASE_SECS + 2922047.0, 0.001);
+
+  // The video own start is segment 1021, it starts with the segment
+  // that contains the position, 1020 (2922045.4-2922047.32 secs)
+  SetTestStream(NewStream(adpSets[0].get()));
+  StartStream(testStream);
+  auto& currentSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(currentSeg.has_value());
+  EXPECT_EQ(currentSeg->m_number, 1019);
+  EXPECT_NEAR(*tree->GetLiveStartSecs(), LIVE_TEST_BASE_SECS + 2922047.0, 0.001);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartAlignedRoundedPosition)
+{
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  auto& adpSets = tree->m_periods[0]->GetAdaptationSets();
+
+  // The position is rounded down just below the start of the audio segment 1020
+  // (2922047 secs), the audio must not start from the previous one
+  tree->SetLiveStartSecs(LIVE_TEST_BASE_SECS + 2922046.9995);
+  SetTestStream(NewStream(adpSets[1].get()));
+  StartStream(testStream);
+  auto& currentSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(currentSeg.has_value());
+  EXPECT_EQ(currentSeg->m_number, 1019);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartAlignedToEarlierPosition)
+{
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  auto& adpSets = tree->m_periods[0]->GetAdaptationSets();
+
+  // Another stream started earlier at 2922040 secs, before the audio own start
+  // (segment 1020 at 2922047 secs), the audio starts with segment 1016 (2922039-2922041 secs)
+  tree->SetLiveStartSecs(LIVE_TEST_BASE_SECS + 2922040.0);
+  SetTestStream(NewStream(adpSets[1].get()));
+  StartStream(testStream);
+  auto& currentSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(currentSeg.has_value());
+  EXPECT_EQ(currentSeg->m_number, 1015);
+  EXPECT_NEAR(*tree->GetLiveStartSecs(), LIVE_TEST_BASE_SECS + 2922040.0, 0.001);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartNotAlignedOutOfRange)
+{
+  OpenTestFile("mpd/segtimeline_live_short_segs.mpd");
+  auto& adpSets = tree->m_periods[0]->GetAdaptationSets();
+
+  // A position more than 30 secs before the audio own start is ignored
+  tree->SetLiveStartSecs(LIVE_TEST_BASE_SECS + 2922010.0);
+  SetTestStream(NewStream(adpSets[1].get()));
+  StartStream(testStream);
+  auto& currentSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(currentSeg.has_value());
+  EXPECT_EQ(currentSeg->m_number, 1019);
+  // The audio own start replaces it
+  EXPECT_NEAR(*tree->GetLiveStartSecs(), LIVE_TEST_BASE_SECS + 2922047.0, 0.001);
+
+  // A position closer to the live edge than the own start is ignored
+  tree->SetLiveStartSecs(LIVE_TEST_BASE_SECS + 2922060.0);
+  SetTestStream(NewStream(adpSets[0].get()));
+  StartStream(testStream);
+  auto& videoSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(videoSeg.has_value());
+  EXPECT_EQ(videoSeg->m_number, 1020);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartNotSharedWithSegmentList)
+{
+  // The times of each SegmentList are from zero, the video list starts with
+  // the segment 101 and the audio list with the segment 99
+  OpenTestFile("mpd/segmentlist_live.mpd");
+  auto& adpSets = tree->m_periods[0]->GetAdaptationSets();
+
+  SetTestStream(NewStream(adpSets[0].get()));
+  StartStream(testStream);
+  auto& videoSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(videoSeg.has_value());
+  EXPECT_EQ(videoSeg->m_number, 104);
+  EXPECT_FALSE(tree->GetLiveStartSecs().has_value());
+
+  SetTestStream(NewStream(adpSets[1].get()));
+  StartStream(testStream);
+  auto& audioSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(audioSeg.has_value());
+  EXPECT_EQ(audioSeg->m_number, 104);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartNotAlignedDifferentPtsOffset)
+{
+  // Same presentation time offset for the video and the first audio,
+  // the times and the offset of the second audio are 10 secs ahead
+  OpenTestFile("mpd/segtimeline_live_pts_offset.mpd");
+  auto& adpSets = tree->m_periods[0]->GetAdaptationSets();
+
+  SetTestStream(NewStream(adpSets[0].get()));
+  StartStream(testStream);
+  const std::optional<double> sharedStart = tree->GetLiveStartSecs();
+  ASSERT_TRUE(sharedStart.has_value());
+
+  // With another offset the stream keeps its own start, segment 1020,
+  // and does not replace the position of the other streams
+  SetTestStream(NewStream(adpSets[2].get()));
+  StartStream(testStream);
+  auto& otherSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(otherSeg.has_value());
+  EXPECT_EQ(otherSeg->m_number, 1019);
+  EXPECT_EQ(tree->GetLiveStartSecs(), sharedStart);
+
+  // With the same offset the stream is aligned to an earlier position, segment 1016
+  tree->SetLiveStartSecs(LIVE_TEST_BASE_SECS + 2922040.0);
+  SetTestStream(NewStream(adpSets[1].get()));
+  StartStream(testStream);
+  auto& currentSeg = testStream->getRepresentation()->current_segment_;
+  ASSERT_TRUE(currentSeg.has_value());
+  EXPECT_EQ(currentSeg->m_number, 1015);
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, LiveStartDelayLongerThanTimeline)
+{
+  // Video segments 1000-1009 of 6 secs (60 secs), the delay cannot be satisfied
+  m_kodiProps.emplace("inputstream.adaptive.manifest_config", "{\"live_delay\":90}");
+  OpenTestFile("mpd/segtimeline_live_long_segs.mpd");
+
+  SetTestStream(NewStream(tree->m_periods[0]->GetAdaptationSets()[0].get()));
+  StartStream(testStream);
+  // Playback starts with the oldest segment, its start is shared with the other streams
+  EXPECT_FALSE(testStream->getRepresentation()->current_segment_.has_value());
+  ASSERT_TRUE(tree->GetLiveStartSecs().has_value());
+  EXPECT_NEAR(*tree->GetLiveStartSecs(), LIVE_TEST_BASE_SECS + 2922007.0, 0.001);
 }
 
 TEST_F(DASHTreeTest, SegmentTemplateStartNumber)
