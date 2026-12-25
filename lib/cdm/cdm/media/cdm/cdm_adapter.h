@@ -281,7 +281,24 @@ private:
   std::string cdm_base_path_;
   CdmAdapterClient* client_{nullptr};
   std::mutex client_mutex_;
-  std::mutex decrypt_mutex_;
+  // Serializes the calls into the CDM that handle sessions and timers. The calls come from
+  // the demux/decode threads, the session handling and the timer threads.
+  // Recursive because the CDM calls the host synchronously, and a host callback
+  // could call into the CDM again on the same thread
+  std::recursive_mutex session_mutex_;
+  // Decoding has its own lock, so that it goes on while the CDM computes a license request or
+  // processes a license, that may take hundreds of milliseconds. The calls that change the decoder
+  // or drop keys take both, always session_mutex_ first
+  std::recursive_mutex decode_mutex_;
+
+  void WaitSessionCall();
+  cdm::Status DecryptLocked(const cdm::InputBuffer_2& encrypted_buffer,
+                            cdm::DecryptedBlock* decrypted_buffer,
+                            cdm::StreamType streamType);
+  cdm::Status DecryptAndDecodeFrameLocked(const cdm::InputBuffer_2& encrypted_buffer,
+                                          CdmVideoFrame* video_frame);
+  cdm::Status DecryptAndDecodeSamplesLocked(const cdm::InputBuffer_2& encrypted_buffer,
+                                            cdm::AudioFrames* audio_frames);
   std::mutex m_timerMutex;
   std::atomic<bool> m_isStoppingTimers{false};
   std::condition_variable m_timerCond;

@@ -376,6 +376,8 @@ void CdmAdapter::SetServerCertificate(uint32_t promise_id,
   return;
   }
 
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (cdm12_)
     cdm12_->SetServerCertificate(promise_id, server_certificate_data, server_certificate_data_size);
   else if (cdm11_)
@@ -390,6 +392,7 @@ void CdmAdapter::CreateSessionAndGenerateRequest(uint32_t promise_id,
   const uint8_t* init_data,
   uint32_t init_data_size)
 {
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
   if (cdm12_)
     cdm12_->CreateSessionAndGenerateRequest(promise_id, session_type, init_data_type, init_data,
                                             init_data_size);
@@ -406,6 +409,8 @@ void CdmAdapter::LoadSession(uint32_t promise_id,
   const char* session_id,
   uint32_t session_id_size)
 {
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (cdm12_)
     cdm12_->LoadSession(promise_id, session_type, session_id, session_id_size);
   else if (cdm11_)
@@ -420,6 +425,7 @@ void CdmAdapter::UpdateSession(uint32_t promise_id,
   const uint8_t* response,
   uint32_t response_size)
 {
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
   if (cdm12_)
     cdm12_->UpdateSession(promise_id, session_id, session_id_size, response, response_size);
   else if (cdm11_)
@@ -434,6 +440,8 @@ void CdmAdapter::CloseSession(uint32_t promise_id,
 {
   // The pending timers are not stopped here. The CDM timers are not bound to a session,
   // stopping them would stop also the license renewal of the other open sessions
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (cdm12_)
     cdm12_->CloseSession(promise_id, session_id, session_id_size);
   else if (cdm11_)
@@ -446,6 +454,8 @@ void CdmAdapter::RemoveSession(uint32_t promise_id,
   const char* session_id,
   uint32_t session_id_size)
 {
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (cdm12_)
     cdm12_->RemoveSession(promise_id, session_id, session_id_size);
   else if (cdm11_)
@@ -456,6 +466,8 @@ void CdmAdapter::RemoveSession(uint32_t promise_id,
 
 void CdmAdapter::TimerExpired(void* context)
 {
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (m_isStoppingTimers)
     return;
 
@@ -467,7 +479,25 @@ void CdmAdapter::TimerExpired(void* context)
     cdm10_->TimerExpired(context);
 }
 
+void CdmAdapter::WaitSessionCall()
+{
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+}
+
 cdm::Status CdmAdapter::Decrypt(const cdm::InputBuffer_2& encrypted_buffer,
+                                cdm::DecryptedBlock* decrypted_buffer,
+                                cdm::StreamType streamType)
+{
+  const cdm::Status ret = DecryptLocked(encrypted_buffer, decrypted_buffer, streamType);
+  if (ret != cdm::kNoKey)
+    return ret;
+
+  // The key may be announced while the CDM still processes the license: wait for it, then try again
+  WaitSessionCall();
+  return DecryptLocked(encrypted_buffer, decrypted_buffer, streamType);
+}
+
+cdm::Status CdmAdapter::DecryptLocked(const cdm::InputBuffer_2& encrypted_buffer,
                                 cdm::DecryptedBlock* decrypted_buffer,
                                 cdm::StreamType streamType)
 {
@@ -475,7 +505,7 @@ cdm::Status CdmAdapter::Decrypt(const cdm::InputBuffer_2& encrypted_buffer,
   //widewine stopps if some seconds (5??) are fetched too fast
   //std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
-  std::lock_guard<std::mutex> lock(decrypt_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
 
   active_buffer_ = decrypted_buffer->DecryptedBuffer();
   cdm::Status ret{cdm::Status::kDecryptError};
@@ -502,6 +532,8 @@ cdm::Status CdmAdapter::Decrypt(const cdm::InputBuffer_2& encrypted_buffer,
 cdm::Status CdmAdapter::InitializeAudioDecoder(
   const cdm::AudioDecoderConfig_2& audio_decoder_config)
 {
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (cdm12_)
     return cdm12_->InitializeAudioDecoder(audio_decoder_config);
   else if (cdm11_)
@@ -515,6 +547,8 @@ cdm::Status CdmAdapter::InitializeAudioDecoder(
 cdm::Status CdmAdapter::InitializeVideoDecoder(
   const cdm::VideoDecoderConfig_3& video_decoder_config)
 {
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (cdm12_)
     return cdm12_->InitializeVideoDecoder(video_decoder_config);
   else if (cdm11_)
@@ -527,6 +561,8 @@ cdm::Status CdmAdapter::InitializeVideoDecoder(
 
 void CdmAdapter::DeinitializeDecoder(cdm::StreamType decoder_type)
 {
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (cdm12_)
     cdm12_->DeinitializeDecoder(decoder_type);
   else if (cdm11_)
@@ -537,6 +573,8 @@ void CdmAdapter::DeinitializeDecoder(cdm::StreamType decoder_type)
 
 void CdmAdapter::ResetDecoder(cdm::StreamType decoder_type)
 {
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (cdm12_)
     cdm12_->ResetDecoder(decoder_type);
   else if (cdm11_)
@@ -546,9 +584,21 @@ void CdmAdapter::ResetDecoder(cdm::StreamType decoder_type)
 }
 
 cdm::Status CdmAdapter::DecryptAndDecodeFrame(const cdm::InputBuffer_2& encrypted_buffer,
+                                              CdmVideoFrame* video_frame)
+{
+  const cdm::Status ret = DecryptAndDecodeFrameLocked(encrypted_buffer, video_frame);
+  if (ret != cdm::kNoKey)
+    return ret;
+
+  // The key may be announced while the CDM still processes the license: wait for it, then try again
+  WaitSessionCall();
+  return DecryptAndDecodeFrameLocked(encrypted_buffer, video_frame);
+}
+
+cdm::Status CdmAdapter::DecryptAndDecodeFrameLocked(const cdm::InputBuffer_2& encrypted_buffer,
   CdmVideoFrame* video_frame)
 {
-  std::lock_guard<std::mutex> lock(decrypt_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   cdm::Status ret(cdm::kDeferredInitialization);
 
   if (cdm12_)
@@ -563,9 +613,21 @@ cdm::Status CdmAdapter::DecryptAndDecodeFrame(const cdm::InputBuffer_2& encrypte
 }
 
 cdm::Status CdmAdapter::DecryptAndDecodeSamples(const cdm::InputBuffer_2& encrypted_buffer,
+                                                cdm::AudioFrames* audio_frames)
+{
+  const cdm::Status ret = DecryptAndDecodeSamplesLocked(encrypted_buffer, audio_frames);
+  if (ret != cdm::kNoKey)
+    return ret;
+
+  // The key may be announced while the CDM still processes the license: wait for it, then try again
+  WaitSessionCall();
+  return DecryptAndDecodeSamplesLocked(encrypted_buffer, audio_frames);
+}
+
+cdm::Status CdmAdapter::DecryptAndDecodeSamplesLocked(const cdm::InputBuffer_2& encrypted_buffer,
   cdm::AudioFrames* audio_frames)
 {
-  std::lock_guard<std::mutex> lock(decrypt_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (cdm12_)
     return cdm12_->DecryptAndDecodeSamples(encrypted_buffer, audio_frames);
   else if (cdm11_)
@@ -578,6 +640,8 @@ cdm::Status CdmAdapter::DecryptAndDecodeSamples(const cdm::InputBuffer_2& encryp
 void CdmAdapter::OnPlatformChallengeResponse(
   const cdm::PlatformChallengeResponse& response)
 {
+  std::lock_guard<std::recursive_mutex> sessionLock(session_mutex_);
+  std::lock_guard<std::recursive_mutex> decodeLock(decode_mutex_);
   if (cdm12_)
     cdm12_->OnPlatformChallengeResponse(response);
   else if (cdm11_)
@@ -590,6 +654,7 @@ void CdmAdapter::OnQueryOutputProtectionStatus(cdm::QueryResult result,
   uint32_t link_mask,
   uint32_t output_protection_mask)
 {
+  // Called by the CDM inside another call, that already holds the lock it needs
   if (cdm12_)
     cdm12_->OnQueryOutputProtectionStatus(result, link_mask, output_protection_mask);
   else if (cdm11_)
