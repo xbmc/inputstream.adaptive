@@ -28,6 +28,7 @@
 
 #include <bento4/Ap4SencAtom.h>
 
+#include <algorithm>
 #include <limits>
 
 using namespace UTILS;
@@ -38,6 +39,40 @@ constexpr uint8_t MP4_TFRFBOX_UUID[] = {0xd4, 0x80, 0x7e, 0xf2, 0xca, 0x39, 0x46
                                         0x8e, 0x54, 0x26, 0xcb, 0x9e, 0x46, 0xa7, 0x9f};
 
 constexpr AP4_UI32 FMP4_SAMPLE_FORMAT_WVTT = AP4_ATOM_TYPE('w', 'v', 't', 't');
+
+/*!
+ * \brief Read the MOOF atom of the first media segment, the stream is set back to its position.
+ * \param stream The stream, positioned at the end of the init segment
+ * \return The MOOF atom, otherwise nullptr
+ */
+std::unique_ptr<AP4_Atom> ReadFirstMoof(AP4_ByteStream& stream)
+{
+  AP4_Position startPos{0};
+  stream.Tell(startPos);
+
+  AP4_DefaultAtomFactory atomFactory;
+  std::unique_ptr<AP4_Atom> atom;
+  // Other atoms can precede the MOOF (e.g. STYP, SIDX, EMSG)
+  AP4_Position atomPos{startPos};
+  for (unsigned int i = 0; i < 8; ++i)
+  {
+    stream.Tell(atomPos);
+    AP4_Atom* nextAtom{nullptr};
+    if (AP4_FAILED(atomFactory.CreateAtomFromStream(stream, nextAtom)))
+      break;
+
+    atom.reset(nextAtom);
+    if (atom->GetType() == AP4_ATOM_TYPE_MOOF || atom->GetType() == AP4_ATOM_TYPE_MDAT)
+      break;
+  }
+  // An init segment that has atoms after the MOOV is no longer buffered, restart from the MOOF
+  if (AP4_FAILED(stream.Seek(startPos)) && AP4_FAILED(stream.Seek(atomPos)))
+    return nullptr;
+
+  if (atom && atom->GetType() != AP4_ATOM_TYPE_MOOF)
+    atom.reset();
+  return atom;
+}
 } // unnamed namespace
 
 
@@ -143,9 +178,38 @@ std::vector<DRM::DRMInfo> CFragmentedSampleReader::GetInitDRMInfo()
 
     AP4_Array<AP4_PsshAtom>& pssh{movie.GetPsshAtoms()};
 
+    std::vector<AP4_PsshAtom*> psshAtoms;
     for (unsigned int i = 0; i < pssh.ItemCount(); ++i)
+      psshAtoms.emplace_back(&pssh[i]);
+
+    // Some streams with key rotation provide the PSSH and the KID by the media segments only,
+    // the default KID is missing or a placeholder of zeros
+    std::unique_ptr<AP4_Atom> moofAtom;
+    if (psshAtoms.empty() &&
+        std::all_of(defaultKid.cbegin(), defaultKid.cend(), [](uint8_t b) { return b == 0; }))
     {
-      AP4_PsshAtom& psshAtom = pssh[i];
+      moofAtom = ReadFirstMoof(*m_lReader->GetByteStream());
+      AP4_ContainerAtom* moof = AP4_DYNAMIC_CAST(AP4_ContainerAtom, moofAtom.get());
+      AP4_ContainerAtom* traf =
+          moof ? AP4_DYNAMIC_CAST(AP4_ContainerAtom, moof->GetChild(AP4_ATOM_TYPE_TRAF)) : nullptr;
+      if (traf)
+      {
+        const std::vector<uint8_t> seigKid = BENTO4::GetTrafSeigKid(traf);
+        if (!seigKid.empty())
+          defaultKid = seigKid;
+
+        AP4_Atom* atom{nullptr};
+        for (unsigned int i = 0; (atom = moof->GetChild(AP4_ATOM_TYPE_PSSH, i)) != nullptr; ++i)
+        {
+          if (AP4_PsshAtom* psshAtom = AP4_DYNAMIC_CAST(AP4_PsshAtom, atom))
+            psshAtoms.emplace_back(psshAtom);
+        }
+      }
+    }
+
+    for (AP4_PsshAtom* psshAtomPtr : psshAtoms)
+    {
+      AP4_PsshAtom& psshAtom = *psshAtomPtr;
 
       const AP4_DataBuffer& dataBuf = psshAtom.GetData();
       const std::vector<uint8_t> psshData{dataBuf.GetData(),
