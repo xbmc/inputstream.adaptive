@@ -75,4 +75,12 @@ public:
    * \brief The session ID, is mandatory to distinguish sessions.
    */
   virtual std::string GetSessionId() = 0;
+
+  /*!
+   * \brief Request the license of a key that is provided by the media segments only
+   *        (key rotation), when the key is missing.
+   * \param keyId The KID of the fragment
+   * \param moof The MOOF atom of the fragment, where to find the PSSH of the key
+   */
+  virtual void RequestKey(const std::vector<uint8_t>& keyId, AP4_ContainerAtom* moof) {}
 };

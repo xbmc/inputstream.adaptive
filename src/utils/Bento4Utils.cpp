@@ -11,6 +11,7 @@
 #include "utils/log.h"
 
 #include <algorithm>
+#include <cstring>
 
 using namespace UTILS::BENTO4;
 
@@ -39,6 +40,20 @@ std::vector<std::uint8_t> UTILS::BENTO4::GetTrafSeigKid(AP4_ContainerAtom* traf)
     break; // Assume that only a single SGPD can contains SEIG
   }
   return {};
+}
+
+AP4_PsshAtom* UTILS::BENTO4::FindMoofPssh(AP4_ContainerAtom* moof, const std::uint8_t* systemId)
+{
+  AP4_Atom* childAtom{nullptr};
+  unsigned int atomIndex{0};
+
+  while ((childAtom = moof->GetChild(AP4_ATOM_TYPE_PSSH, atomIndex++)) != nullptr)
+  {
+    AP4_PsshAtom* psshAtom = AP4_DYNAMIC_CAST(AP4_PsshAtom, childAtom);
+    if (psshAtom && std::memcmp(psshAtom->GetSystemId(), systemId, 16) == 0)
+      return psshAtom;
+  }
+  return nullptr;
 }
 
 std::vector<CencSeigGroupEntry> UTILS::BENTO4::FMP4SgpdAtom::GetSeigEntries()

@@ -61,5 +61,11 @@ public:
 // \return The KID, otherwise empty when the default KID of the track applies
 std::vector<std::uint8_t> GetTrafSeigKid(AP4_ContainerAtom* traf);
 
+// \brief Find the PSSH box of a DRM system in a MOOF atom.
+// \param moof The MOOF atom
+// \param systemId The DRM system ID
+// \return The PSSH atom, otherwise nullptr
+AP4_PsshAtom* FindMoofPssh(AP4_ContainerAtom* moof, const std::uint8_t* systemId);
+
 } // namespace BENTO4
 } // namespace UTILS

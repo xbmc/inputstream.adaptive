@@ -157,6 +157,7 @@ private:
   std::unique_ptr<CAdaptiveCencSampleDecrypter> m_decrypter;
   CryptoInfo m_readerCryptoInfo{};
   std::vector<uint8_t> m_fragmentKid; // KID of the SEIG sample group of the current fragment
+  bool m_isFragmentFailed{false}; // A decrypt failure of the current fragment has been counted
 
   std::shared_ptr<CLinearReader> m_lReader;
 };

@@ -13,6 +13,8 @@
 #include "decrypters/HelperWv.h"
 #include "decrypters/IDecrypter.h"
 
+#include <chrono>
+#include <deque>
 #include <list>
 #include <mutex>
 #include <optional>
@@ -85,6 +87,7 @@ public:
   void ResetVideo();
   void SetDefaultKeyId(const std::vector<uint8_t>& keyId) override;
   void AddKeyId(const std::vector<uint8_t>& keyId) override;
+  void RequestKey(const std::vector<uint8_t>& keyId, AP4_ContainerAtom* moof) override;
 
   // IWVObserver interface
   void OnNotify(const CdmMessage& message) override;
@@ -94,9 +97,17 @@ public:
 private:
   void CheckLicenseRenewal();
   bool SendSessionMessage();
+  void CloseSession(const std::string& sessionId);
+  bool IsSessionAccepted(const std::string& sessionId);
 
   IWVCdmAdapter<media::CdmAdapter>* m_cdmAdapter;
   std::string m_strSession;
+  // Sessions replaced by key rotation, kept open for the samples that are still buffered
+  std::deque<std::string> m_oldSessions;
+  std::chrono::steady_clock::time_point m_keyRequestTime; // Last license request of RequestKey
+  std::vector<uint8_t> m_keyRequestPssh; // PSSH of the last license request of RequestKey
+  // Guards m_keys, m_strSession and m_oldSessions, the CDM notifies also from the timer thread
+  std::mutex m_keysMutex;
   std::vector<uint8_t> m_pssh;
   AP4_DataBuffer m_challenge;
   std::vector<uint8_t> m_defaultKeyId;

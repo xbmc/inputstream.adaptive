@@ -304,7 +304,13 @@ AP4_Result CFragmentedSampleReader::ReadSample()
                                                         NULL, streamType)))
       {
         LOG::Log(LOGERROR, "Decrypt Sample returns failure!");
-        if (++m_failCount > 50)
+        // With key rotation the license is requested again at the next fragment,
+        // so count the failed fragments rather than the failed samples
+        if (m_fragmentKid.empty() || !m_isFragmentFailed)
+          ++m_failCount;
+        m_isFragmentFailed = true;
+
+        if (m_failCount > 50)
         {
           Reset(true);
           return result;
@@ -582,6 +588,9 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
         return AP4_ERROR_INVALID_FORMAT;
 
       m_fragmentKid = BENTO4::GetTrafSeigKid(traf);
+      m_isFragmentFailed = false;
+      if (m_drmSession && !m_fragmentKid.empty())
+        m_drmSession->decrypter->RequestKey(m_fragmentKid, moof);
 
       bool isDefaultProtected{true};
       AP4_ContainerAtom* schi = m_protectedDesc->GetSchemeInfo()->GetSchiAtom();

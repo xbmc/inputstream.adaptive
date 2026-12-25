@@ -46,6 +46,7 @@ struct KeyInfo
   bool operator==(KeyInfo const& other) const { return kid == other.kid; };
   std::vector<uint8_t> kid;
   KeyStatus status{KeyStatus::UNKNOWN};
+  std::string sessionId; // The CDM session that provides the key
 };
 
 const char* KeyStatusToStr(const KeyStatus status);
