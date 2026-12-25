@@ -258,6 +258,7 @@ void CWVCdmAdapterA::OnKeyStatusChange(const CJNIMediaDrm& mediaDrm,
 
     DRM::KeyInfo adpKeyInfo;
     adpKeyInfo.kid = keyInfo.getKeyId();
+    adpKeyInfo.sessionId.assign(sessionId.cbegin(), sessionId.cend());
 
     const int statusCode = keyInfo.getStatusCode();
 

@@ -854,6 +854,9 @@ bool SESSION::CSession::GetNextSample(ISampleReader*& sampleReader)
   {
     ISampleReader* sr{res->GetReader()};
 
+    if (sr->UpdateCryptoSession(res->m_info))
+      m_changed = true;
+
     if (sr->PTS() != STREAM_NOPTS_VALUE && m_timingStream.get() == res)
       m_elapsedTime = PTSToElapsed(sr->PTS(), res) + GetChapterStartTime();
 

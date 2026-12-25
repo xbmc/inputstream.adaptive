@@ -87,7 +87,7 @@ public:
   void ResetVideo();
   void SetDefaultKeyId(const std::vector<uint8_t>& keyId) override;
   void AddKeyId(const std::vector<uint8_t>& keyId) override;
-  void RequestKey(const std::vector<uint8_t>& keyId, AP4_ContainerAtom* moof) override;
+  std::string RequestKey(const std::vector<uint8_t>& keyId, AP4_ContainerAtom* moof) override;
 
   // IWVObserver interface
   void OnNotify(const CdmMessage& message) override;

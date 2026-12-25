@@ -13,6 +13,7 @@
 #include "decrypters/HelperWv.h"
 #include "decrypters/Helpers.h"
 #include "utils/Base64Utils.h"
+#include "utils/Bento4Utils.h"
 #include "utils/CurlUtils.h"
 #include "utils/DigestMD5Utils.h"
 #include "utils/FileUtils.h"
@@ -20,12 +21,19 @@
 #include "utils/StringUtils.h"
 #include "utils/log.h"
 
+#include <algorithm>
 #include <chrono>
 #include <thread>
 
 #include <androidjni/MediaDrm.h>
 
 using namespace UTILS;
+
+namespace
+{
+constexpr size_t MAX_OLD_SESSIONS = 2;
+constexpr std::chrono::seconds KEY_REQUEST_RETRY_DELAY{2};
+} // unnamed namespace
 
 CWVCencSingleSampleDecrypterA::CWVCencSingleSampleDecrypterA(
     IWVCdmAdapter<CJNIMediaDrm>* cdmAdapter,
@@ -64,6 +72,9 @@ CWVCencSingleSampleDecrypterA::~CWVCencSingleSampleDecrypterA()
   // This decrypter can be used/shared with more streams "sessions"
   // since it is used wrapped in a shared_ptr the destructor will be called only
   // when the last stream "session" will be deleted, and so it can close the CDM session.
+  for (const std::string& sessionId : m_oldSessions)
+    CloseSession(sessionId);
+
   if (!m_sessionId.empty())
   {
     /*
@@ -74,20 +85,25 @@ CWVCencSingleSampleDecrypterA::~CWVCencSingleSampleDecrypterA()
       xbmc_jnienv()->ExceptionClear();
     }
     */
-    m_cdmAdapter->GetCDM()->closeSession(m_sessionIdVec);
-    if (xbmc_jnienv()->ExceptionCheck())
-    {
-      LOG::LogF(LOGERROR, "closeSession has raised an exception");
-      xbmc_jnienv()->ExceptionClear();
-    }
-    else
-      LOG::LogF(LOGDEBUG, "MediaDrm Session ID %s closed", m_sessionId.c_str());
+    CloseSession(m_sessionId);
 
     m_sessionIdVec.clear();
     m_sessionId.clear();
   }
 
   m_cdmAdapter->DetachObserver(this);
+}
+
+void CWVCencSingleSampleDecrypterA::CloseSession(const std::string& sessionId)
+{
+  m_cdmAdapter->GetCDM()->closeSession(std::vector<char>(sessionId.cbegin(), sessionId.cend()));
+  if (xbmc_jnienv()->ExceptionCheck())
+  {
+    LOG::LogF(LOGERROR, "closeSession has raised an exception");
+    xbmc_jnienv()->ExceptionClear();
+  }
+  else
+    LOG::LogF(LOGDEBUG, "MediaDrm Session ID %s closed", sessionId.c_str());
 }
 
 SResult CWVCencSingleSampleDecrypterA::CreateSession(const std::vector<uint8_t>& pssh,
@@ -122,7 +138,10 @@ SResult CWVCencSingleSampleDecrypterA::CreateSession(const std::vector<uint8_t>&
   bool L3FallbackRequested = false;
 RETRY_OPEN:
   m_sessionIdVec = m_cdmAdapter->GetCDM()->openSession();
-  m_sessionId.assign(m_sessionIdVec.cbegin(), m_sessionIdVec.cend());
+  {
+    std::lock_guard<std::mutex> keysLock(m_keysMutex);
+    m_sessionId.assign(m_sessionIdVec.cbegin(), m_sessionIdVec.cend());
+  }
   if (xbmc_jnienv()->ExceptionCheck())
   {
     xbmc_jnienv()->ExceptionClear();
@@ -188,6 +207,7 @@ bool CWVCencSingleSampleDecrypterA::HasKeyId(const std::vector<uint8_t>& keyid)
 {
   if (!keyid.empty())
   {
+    std::lock_guard<std::mutex> keysLock(m_keysMutex);
     for (const DRM::KeyInfo& key : m_keys)
     {
       if (key.kid == keyid &&
@@ -223,8 +243,11 @@ void CWVCencSingleSampleDecrypterA::GetCapabilities(const std::vector<uint8_t>& 
 
 void CWVCencSingleSampleDecrypterA::OnNotify(const CdmMessage& message)
 {
-  if (!m_sessionId.empty() && m_sessionId != message.sessionId)
-    return;
+  {
+    std::lock_guard<std::mutex> keysLock(m_keysMutex);
+    if (!m_sessionId.empty() && m_sessionId != message.sessionId)
+      return;
+  }
 
   if (message.type == CdmMessageType::EVENT_KEY_REQUIRED)
   {
@@ -235,6 +258,7 @@ void CWVCencSingleSampleDecrypterA::OnNotify(const CdmMessage& message)
 void CWVCencSingleSampleDecrypterA::OnKeyStatusChangeNotify(
     const std::string& sessionId, const std::vector<DRM::KeyInfo>& keysInfo)
 {
+  std::lock_guard<std::mutex> keysLock(m_keysMutex);
   if (!m_sessionId.empty() && m_sessionId != sessionId)
     return;
 
@@ -246,12 +270,92 @@ void CWVCencSingleSampleDecrypterA::OnKeyStatusChangeNotify(
     LOG::Log(LOGDEBUG, "OnKeyStatusChangeNotify: KID %s, status %s",
              STRING::ToHexadecimal(keyInfo.kid).c_str(), KeyStatusToStr(keyInfo.status));
 
-    auto keyFound = std::find(m_keys.begin(), m_keys.end(), keyInfo);
+    // The same KID can be provided by more sessions
+    auto keyFound = std::find_if(m_keys.begin(), m_keys.end(), [&keyInfo](const DRM::KeyInfo& k)
+                                 { return k.kid == keyInfo.kid && k.sessionId == keyInfo.sessionId; });
     if (keyFound != m_keys.end())
       *keyFound = keyInfo; // update properties
     else
       m_keys.emplace_back(keyInfo);
   }
+}
+
+std::string CWVCencSingleSampleDecrypterA::RequestKey(const std::vector<uint8_t>& keyId,
+                                                      AP4_ContainerAtom* moof)
+{
+  if (m_cdmAdapter->GetKeySystem() != DRM::KS_WIDEVINE)
+    return {};
+
+  std::lock_guard<std::mutex> lock(m_keyRequestMutex);
+
+  const auto hasKey = [this, &keyId](const std::string& sessionId)
+  {
+    std::lock_guard<std::mutex> keysLock(m_keysMutex);
+    return std::any_of(m_keys.cbegin(), m_keys.cend(), [&](const DRM::KeyInfo& k) {
+      return k.kid == keyId && k.sessionId == sessionId &&
+             (k.status == DRM::KeyStatus::USABLE || k.status == DRM::KeyStatus::USABLE_IN_FUTURE ||
+              k.status == DRM::KeyStatus::PENDING);
+    });
+  };
+
+  // MediaCrypto is tied to a single session, so the player has to use the one that owns the key
+  if (hasKey(m_sessionId))
+    return m_sessionId;
+
+  const auto oldSession = std::find_if(m_oldSessions.crbegin(), m_oldSessions.crend(), hasKey);
+  if (oldSession != m_oldSessions.crend())
+    return *oldSession;
+
+  if (!moof)
+    return {};
+
+  AP4_PsshAtom* psshAtom = BENTO4::FindMoofPssh(moof, DRM::ID_WIDEVINE);
+  if (!psshAtom)
+    return {};
+
+  const AP4_DataBuffer& data = psshAtom->GetData();
+  const std::vector<uint8_t> pssh =
+      DRM::PSSH::Make(DRM::ID_WIDEVINE, {}, {data.GetData(), data.GetData() + data.GetDataSize()});
+
+  // The PSSH is repeated on each segment, do not request again a license that has just failed
+  const auto now = std::chrono::steady_clock::now();
+  if (pssh == m_initialPssh && now - m_keyRequestTime < KEY_REQUEST_RETRY_DELAY)
+    return {};
+  m_keyRequestTime = now;
+
+  LOG::LogF(LOGDEBUG, "Key rotation, requesting the license for KID %s",
+            STRING::ToHexadecimal(keyId).c_str());
+
+  const std::string prevSession = m_sessionId;
+  const std::vector<uint8_t> prevKeyId = m_defaultKeyId;
+  m_defaultKeyId = keyId;
+
+  if (!CreateSession(pssh, "", false))
+  {
+    LOG::LogF(LOGERROR, "Cannot get the license for KID %s",
+              STRING::ToHexadecimal(keyId).c_str());
+    m_defaultKeyId = prevKeyId;
+    if (m_sessionId != prevSession)
+    {
+      if (!m_sessionId.empty())
+        CloseSession(m_sessionId);
+      std::lock_guard<std::mutex> keysLock(m_keysMutex);
+      m_sessionId = prevSession;
+      m_sessionIdVec.assign(prevSession.cbegin(), prevSession.cend());
+    }
+    return {};
+  }
+
+  if (!prevSession.empty())
+    m_oldSessions.emplace_back(prevSession);
+
+  // The first session is kept open, its ID is given to the streams when they are opened
+  if (m_oldSessions.size() > MAX_OLD_SESSIONS + 1)
+  {
+    CloseSession(m_oldSessions[1]);
+    m_oldSessions.erase(m_oldSessions.begin() + 1);
+  }
+  return m_sessionId;
 }
 
 bool CWVCencSingleSampleDecrypterA::ProvisionRequest()

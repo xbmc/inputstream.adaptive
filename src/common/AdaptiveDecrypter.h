@@ -80,7 +80,13 @@ public:
    * \brief Request the license of a key that is provided by the media segments only
    *        (key rotation), when the key is missing.
    * \param keyId The KID of the fragment
-   * \param moof The MOOF atom of the fragment, where to find the PSSH of the key
+   * \param moof The MOOF atom of the fragment, where to find the PSSH of the key,
+   *             nullptr to only look up the session of the key
+   * \return The ID of the CDM session that provides the key, when the player
+   *         has to use that session to decrypt the fragment, otherwise empty
    */
-  virtual void RequestKey(const std::vector<uint8_t>& keyId, AP4_ContainerAtom* moof) {}
+  virtual std::string RequestKey(const std::vector<uint8_t>& keyId, AP4_ContainerAtom* moof)
+  {
+    return {};
+  }
 };
