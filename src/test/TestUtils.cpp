@@ -303,7 +303,7 @@ TEST_F(UtilsTest, MD5HashTest)
 
 TEST_F(UtilsTest, UrlEncodeDecode)
 {
-  const std::string strTest = "abc123-._!()~&%\xC3\xA8\xC3\xB9"; // abc123-._!()~&%ищ
+  const std::string strTest = "abc123-._!()~&%\xC3\xA8\xC3\xB9"; // abc123-._!()~&%пїЅпїЅ
   std::string encoded = STRING::URLEncode(strTest);
 
   EXPECT_EQ(encoded, "abc123-._!()~%26%25%C3%A8%C3%B9");
@@ -483,8 +483,9 @@ TEST_F(UtilsTest, SeigEntryTruncatedHeader)
   EXPECT_TRUE(entries[0].keySets.empty());
 }
 
-TEST_F(UtilsTest, FindMoofPsshData)
+TEST_F(UtilsTest, FindMoofPsshList)
 {
+  using PsshList = std::vector<std::vector<uint8_t>>;
   const std::vector<uint8_t> wvData = {0x12, 0x10, 1,  2,  3,  4,  5,  6,  7,
                                        8,    9,    10, 11, 12, 13, 14, 15, 16};
   const std::vector<uint8_t> commonData = {0xAA, 0xBB};
@@ -494,8 +495,8 @@ TEST_F(UtilsTest, FindMoofPsshData)
     AP4_ContainerAtom moof(AP4_ATOM_TYPE_MOOF);
     moof.AddChild(MakePssh(COMMON_SYSTEM_ID, commonData));
     moof.AddChild(MakePssh(WIDEVINE_SYSTEM_ID, wvData));
-    EXPECT_EQ(UTILS::BENTO4::FindMoofPsshData(&moof, WIDEVINE_SYSTEM_ID), wvData);
-    EXPECT_EQ(UTILS::BENTO4::FindMoofPsshData(&moof, COMMON_SYSTEM_ID), commonData);
+    EXPECT_EQ(UTILS::BENTO4::FindMoofPsshList(&moof, WIDEVINE_SYSTEM_ID), PsshList{wvData});
+    EXPECT_EQ(UTILS::BENTO4::FindMoofPsshList(&moof, COMMON_SYSTEM_ID), PsshList{commonData});
   }
   // PSSH inside the TRAF
   {
@@ -503,14 +504,28 @@ TEST_F(UtilsTest, FindMoofPsshData)
     AP4_ContainerAtom* traf = new AP4_ContainerAtom(AP4_ATOM_TYPE_TRAF);
     traf->AddChild(MakePssh(WIDEVINE_SYSTEM_ID, wvData));
     moof.AddChild(traf);
-    EXPECT_EQ(UTILS::BENTO4::FindMoofPsshData(&moof, WIDEVINE_SYSTEM_ID), wvData);
+    EXPECT_EQ(UTILS::BENTO4::FindMoofPsshList(&moof, WIDEVINE_SYSTEM_ID), PsshList{wvData});
+  }
+  // More PSSH of the same system, the repeated and the empty ones are skipped
+  {
+    const std::vector<uint8_t> wvData2 = {0x12, 0x01, 0x02};
+    AP4_ContainerAtom moof(AP4_ATOM_TYPE_MOOF);
+    moof.AddChild(MakePssh(WIDEVINE_SYSTEM_ID, {}));
+    moof.AddChild(MakePssh(WIDEVINE_SYSTEM_ID, wvData));
+    moof.AddChild(MakePssh(COMMON_SYSTEM_ID, commonData));
+    AP4_ContainerAtom* traf = new AP4_ContainerAtom(AP4_ATOM_TYPE_TRAF);
+    traf->AddChild(MakePssh(WIDEVINE_SYSTEM_ID, wvData));
+    traf->AddChild(MakePssh(WIDEVINE_SYSTEM_ID, wvData2));
+    moof.AddChild(traf);
+    const PsshList expected{wvData, wvData2};
+    EXPECT_EQ(UTILS::BENTO4::FindMoofPsshList(&moof, WIDEVINE_SYSTEM_ID), expected);
   }
   // No PSSH of the requested system
   {
     AP4_ContainerAtom moof(AP4_ATOM_TYPE_MOOF);
     moof.AddChild(MakePssh(COMMON_SYSTEM_ID, commonData));
-    EXPECT_TRUE(UTILS::BENTO4::FindMoofPsshData(&moof, WIDEVINE_SYSTEM_ID).empty());
-    EXPECT_TRUE(UTILS::BENTO4::FindMoofPsshData(nullptr, WIDEVINE_SYSTEM_ID).empty());
+    EXPECT_TRUE(UTILS::BENTO4::FindMoofPsshList(&moof, WIDEVINE_SYSTEM_ID).empty());
+    EXPECT_TRUE(UTILS::BENTO4::FindMoofPsshList(nullptr, WIDEVINE_SYSTEM_ID).empty());
   }
 }
 

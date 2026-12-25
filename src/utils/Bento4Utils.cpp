@@ -10,7 +10,9 @@
 
 #include "utils/log.h"
 
+#include <algorithm>
 #include <cstring>
+#include <utility>
 
 #include <bento4/Ap4PsshAtom.h>
 
@@ -18,35 +20,35 @@ using namespace UTILS::BENTO4;
 
 namespace
 {
-std::vector<std::uint8_t> FindPsshData(AP4_ContainerAtom* container, const std::uint8_t* systemId)
+// \brief Add the data of the PSSH boxes of a DRM system, without empty or repeated ones
+void AddPsshData(AP4_ContainerAtom* container,
+                 const std::uint8_t* systemId,
+                 std::vector<std::vector<std::uint8_t>>& psshList)
 {
   AP4_Atom* childAtom{nullptr};
   unsigned int atomIndex{0};
   while ((childAtom = container->GetChild(AP4_ATOM_TYPE_PSSH, atomIndex++)) != nullptr)
   {
     AP4_PsshAtom* pssh = AP4_DYNAMIC_CAST(AP4_PsshAtom, childAtom);
-    if (!pssh)
+    if (!pssh || std::memcmp(pssh->GetSystemId(), systemId, 16) != 0)
       continue;
 
-    if (std::memcmp(pssh->GetSystemId(), systemId, 16) != 0)
-      continue;
-
-    const AP4_DataBuffer& data = pssh->GetData();
-    return std::vector<std::uint8_t>(data.GetData(), data.GetData() + data.GetDataSize());
+    const AP4_DataBuffer& buffer = pssh->GetData();
+    std::vector<std::uint8_t> data(buffer.GetData(), buffer.GetData() + buffer.GetDataSize());
+    if (!data.empty() && std::find(psshList.begin(), psshList.end(), data) == psshList.end())
+      psshList.emplace_back(std::move(data));
   }
-  return {};
 }
 } // unnamed namespace
 
-std::vector<std::uint8_t> UTILS::BENTO4::FindMoofPsshData(AP4_ContainerAtom* moof,
-                                                          const std::uint8_t* systemId)
+std::vector<std::vector<std::uint8_t>> UTILS::BENTO4::FindMoofPsshList(
+    AP4_ContainerAtom* moof, const std::uint8_t* systemId)
 {
   if (!moof || !systemId)
     return {};
 
-  std::vector<std::uint8_t> pssh = FindPsshData(moof, systemId);
-  if (!pssh.empty())
-    return pssh;
+  std::vector<std::vector<std::uint8_t>> psshList;
+  AddPsshData(moof, systemId, psshList);
 
   // Some packagers place the PSSH inside the TRAF
   AP4_Atom* trafAtom{nullptr};
@@ -54,15 +56,11 @@ std::vector<std::uint8_t> UTILS::BENTO4::FindMoofPsshData(AP4_ContainerAtom* moo
   while ((trafAtom = moof->GetChild(AP4_ATOM_TYPE_TRAF, trafIndex++)) != nullptr)
   {
     AP4_ContainerAtom* traf = AP4_DYNAMIC_CAST(AP4_ContainerAtom, trafAtom);
-    if (!traf)
-      continue;
-
-    pssh = FindPsshData(traf, systemId);
-    if (!pssh.empty())
-      return pssh;
+    if (traf)
+      AddPsshData(traf, systemId, psshList);
   }
 
-  return {};
+  return psshList;
 }
 
 std::vector<CencSeigGroupEntry> UTILS::BENTO4::FMP4SgpdAtom::GetSeigEntries()

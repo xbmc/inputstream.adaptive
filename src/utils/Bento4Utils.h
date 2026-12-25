@@ -58,13 +58,15 @@ public:
   std::vector<CencSeigGroupEntry> GetSeigEntries();
 };
 
-// \brief Find the PSSH box of a DRM system in a media segment's MOOF. The box normally
-//        is a direct child of the MOOF, but some packagers place it inside a TRAF,
-//        so both are searched. PSSH boxes of other DRM systems are skipped.
+// \brief Find all the PSSH boxes of a DRM system in a media segment's MOOF. The boxes
+//        normally are direct children of the MOOF, but some packagers place them inside
+//        a TRAF, so both are searched. PSSH boxes of other DRM systems are skipped.
+//        A fragment can have more of them, e.g. one for each key.
 // \param moof The MOOF atom
 // \param systemId The 16-byte DRM system ID to look for
-// \return The Data field of the PSSH box (no box header), or empty if not found
-std::vector<std::uint8_t> FindMoofPsshData(AP4_ContainerAtom* moof, const std::uint8_t* systemId);
+// \return The Data field of each PSSH box (no box header), without empty or repeated ones
+std::vector<std::vector<std::uint8_t>> FindMoofPsshList(AP4_ContainerAtom* moof,
+                                                        const std::uint8_t* systemId);
 
 } // namespace BENTO4
 } // namespace UTILS
