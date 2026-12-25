@@ -14,6 +14,7 @@
 #include "decrypters/IDecrypter.h"
 
 #include <list>
+#include <map>
 #include <mutex>
 #include <optional>
 
@@ -106,28 +107,42 @@ private:
   int m_hdcpLimit{0};
   int m_resolutionLimit{0};
 
-  AP4_DataBuffer m_decryptIn;
-  AP4_DataBuffer m_decryptOut;
-
   struct FINFO
   {
     std::vector<uint8_t> m_key;
-    AP4_UI08 m_nalLengthSize;
+    AP4_UI08 m_nalLengthSize{0};
     DRM::Capabilities capabilities;
     std::vector<uint8_t> m_annexbSpsPps;
     CryptoInfo m_cryptoInfo;
+    // Working buffers of DecryptSampleData
+    AP4_DataBuffer m_decryptIn;
+    AP4_DataBuffer m_decryptOut;
   };
-  std::vector<FINFO> m_fragmentPool;
+
+  // Get the data of a pool, nullptr if the pool id does not exist
+  FINFO* GetPool(AP4_UI32 poolId);
+
+  // The decrypter can be shared between streams, a stream can be opened (AddPool, GetCapabilities)
+  // while the sample reader of another one is decrypting. Each pool is used by its owner only,
+  // so the lock protects the container and not the data of the pool, whose address never changes.
+  std::map<AP4_UI32, FINFO> m_fragmentPool;
+  AP4_UI32 m_nextPoolId{0};
+  std::mutex m_fragmentPoolLock;
+
   void LogDecryptError(const cdm::Status status, const std::vector<uint8_t>& keyId);
-  void SetCdmSubsamples(std::vector<cdm::SubsampleEntry>& subsamples, bool isCbc);
-  void RepackSubsampleData(AP4_DataBuffer& dataIn,
+  void SetCdmSubsamples(const FINFO& fragInfo,
+                        std::vector<cdm::SubsampleEntry>& subsamples,
+                        bool isCbc);
+  void RepackSubsampleData(const FINFO& fragInfo,
+                           AP4_DataBuffer& dataIn,
                            AP4_DataBuffer& dataOut,
                            size_t& startPos,
                            size_t& cipherPos,
                            const size_t subsamplePos,
                            const AP4_UI16* bytesOfCleartextData,
                            const AP4_UI32* bytesOfEncryptedData);
-  void UnpackSubsampleData(AP4_DataBuffer& dataIn,
+  void UnpackSubsampleData(FINFO& fragInfo,
+                           AP4_DataBuffer& dataIn,
                            size_t& startPos,
                            const size_t subsamplePos,
                            const AP4_UI16* bytesOfCleartextData,

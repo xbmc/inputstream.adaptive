@@ -183,9 +183,10 @@ void CWVCencSingleSampleDecrypter::GetCapabilities(const std::vector<uint8_t>& k
 
   if (caps.HasFlag(Capabilities::SUPPORTS_DECODING))
   {
-    AP4_UI32 poolId(AddPool());
-    m_fragmentPool[poolId].m_key = keyId.empty() ? m_keys.front().kid : keyId;
-    m_fragmentPool[poolId].m_cryptoInfo.m_mode = m_EncryptionMode;
+    const AP4_UI32 poolId = AddPool();
+    FINFO* fragInfo = GetPool(poolId);
+    fragInfo->m_key = keyId.empty() ? m_keys.front().kid : keyId;
+    fragInfo->m_cryptoInfo.m_mode = m_EncryptionMode;
 
     AP4_DataBuffer in;
     AP4_DataBuffer out;
@@ -457,36 +458,40 @@ AP4_Result CWVCencSingleSampleDecrypter::SetFragmentInfo(AP4_UI32 poolId,
                                                          DRM::Capabilities caps,
                                                          CryptoInfo cryptoInfo)
 {
-  if (poolId >= m_fragmentPool.size())
+  FINFO* fragInfo = GetPool(poolId);
+  if (!fragInfo)
     return AP4_ERROR_OUT_OF_RANGE;
 
-  m_fragmentPool[poolId].m_key = keyId;
-  m_fragmentPool[poolId].m_nalLengthSize = nalLengthSize;
-  m_fragmentPool[poolId].m_annexbSpsPps = annexbSpsPps;
-  m_fragmentPool[poolId].capabilities = caps;
-  m_fragmentPool[poolId].m_cryptoInfo = cryptoInfo;
+  fragInfo->m_key = keyId;
+  fragInfo->m_nalLengthSize = nalLengthSize;
+  fragInfo->m_annexbSpsPps = annexbSpsPps;
+  fragInfo->capabilities = caps;
+  fragInfo->m_cryptoInfo = cryptoInfo;
 
   return AP4_SUCCESS;
 }
 
 AP4_UI32 CWVCencSingleSampleDecrypter::AddPool()
 {
-  for (size_t i(0); i < m_fragmentPool.size(); ++i)
-    if (m_fragmentPool[i].m_nalLengthSize == 99)
-    {
-      m_fragmentPool[i].m_nalLengthSize = 0;
-      return static_cast<AP4_UI32>(i);
-    }
-  m_fragmentPool.push_back(FINFO());
-  m_fragmentPool.back().m_nalLengthSize = 0;
-  return static_cast<AP4_UI32>(m_fragmentPool.size() - 1);
-}
+  std::lock_guard<std::mutex> lock(m_fragmentPoolLock);
 
+  const AP4_UI32 poolId = m_nextPoolId++;
+  m_fragmentPool.try_emplace(poolId);
+  return poolId;
+}
 
 void CWVCencSingleSampleDecrypter::RemovePool(AP4_UI32 poolId)
 {
-  m_fragmentPool[poolId].m_nalLengthSize = 99;
-  m_fragmentPool[poolId].m_key.clear();
+  std::lock_guard<std::mutex> lock(m_fragmentPoolLock);
+  m_fragmentPool.erase(poolId);
+}
+
+CWVCencSingleSampleDecrypter::FINFO* CWVCencSingleSampleDecrypter::GetPool(AP4_UI32 poolId)
+{
+  std::lock_guard<std::mutex> lock(m_fragmentPoolLock);
+
+  auto itPool = m_fragmentPool.find(poolId);
+  return itPool == m_fragmentPool.end() ? nullptr : &itPool->second;
 }
 
 void CWVCencSingleSampleDecrypter::LogDecryptError(const cdm::Status status,
@@ -496,21 +501,23 @@ void CWVCencSingleSampleDecrypter::LogDecryptError(const cdm::Status status,
             STRING::ToHexadecimal(keyId).c_str());
 }
 
-void CWVCencSingleSampleDecrypter::SetCdmSubsamples(std::vector<cdm::SubsampleEntry>& subsamples,
+void CWVCencSingleSampleDecrypter::SetCdmSubsamples(const FINFO& fragInfo,
+                                                    std::vector<cdm::SubsampleEntry>& subsamples,
                                                     bool isCbc)
 {
   if (isCbc)
   {
     subsamples.resize(1);
-    subsamples[0] = {0, m_decryptIn.GetDataSize()};
+    subsamples[0] = {0, fragInfo.m_decryptIn.GetDataSize()};
   }
   else
   {
-    subsamples.push_back({0, m_decryptIn.GetDataSize()});
+    subsamples.push_back({0, fragInfo.m_decryptIn.GetDataSize()});
   }
 }
 
-void CWVCencSingleSampleDecrypter::RepackSubsampleData(AP4_DataBuffer& dataIn,
+void CWVCencSingleSampleDecrypter::RepackSubsampleData(const FINFO& fragInfo,
+                                                       AP4_DataBuffer& dataIn,
                                                        AP4_DataBuffer& dataOut,
                                                        size_t& pos,
                                                        size_t& cipherPos,
@@ -520,19 +527,21 @@ void CWVCencSingleSampleDecrypter::RepackSubsampleData(AP4_DataBuffer& dataIn,
 {
   dataOut.AppendData(dataIn.GetData() + pos, bytesOfCleartextData[subsamplePos]);
   pos += bytesOfCleartextData[subsamplePos];
-  dataOut.AppendData(m_decryptOut.GetData() + cipherPos, bytesOfEncryptedData[subsamplePos]);
+  dataOut.AppendData(fragInfo.m_decryptOut.GetData() + cipherPos,
+                     bytesOfEncryptedData[subsamplePos]);
   pos += bytesOfEncryptedData[subsamplePos];
   cipherPos += bytesOfEncryptedData[subsamplePos];
 }
 
-void CWVCencSingleSampleDecrypter::UnpackSubsampleData(AP4_DataBuffer& dataIn,
+void CWVCencSingleSampleDecrypter::UnpackSubsampleData(FINFO& fragInfo,
+                                                       AP4_DataBuffer& dataIn,
                                                        size_t& pos,
                                                        const size_t subsamplePos,
                                                        const AP4_UI16* bytesOfCleartextData,
                                                        const AP4_UI32* bytesOfEncryptedData)
 {
   pos += bytesOfCleartextData[subsamplePos];
-  m_decryptIn.AppendData(dataIn.GetData() + pos, bytesOfEncryptedData[subsamplePos]);
+  fragInfo.m_decryptIn.AppendData(dataIn.GetData() + pos, bytesOfEncryptedData[subsamplePos]);
   pos += bytesOfEncryptedData[subsamplePos];
 }
 
@@ -575,7 +584,13 @@ AP4_Result CWVCencSingleSampleDecrypter::DecryptSampleData(AP4_UI32 poolId,
     return AP4_SUCCESS;
   }
 
-  FINFO& fragInfo(m_fragmentPool[poolId]);
+  FINFO* pool = GetPool(poolId);
+  if (!pool)
+  {
+    LOG::LogF(LOGERROR, "Cannot decrypt data, the pool id %u does not exist", poolId);
+    return AP4_ERROR_INVALID_PARAMETERS;
+  }
+  FINFO& fragInfo = *pool;
 
   if (fragInfo.capabilities.HasFlag(Capabilities::SECURE_PATH)) //we can not decrypt only
   {
@@ -652,10 +667,11 @@ AP4_Result CWVCencSingleSampleDecrypter::DecryptSampleData(AP4_UI32 poolId,
     cdm::InputBuffer_2 cdmIn;
     SetInput(cdmIn, payload, static_cast<uint32_t>(rebuiltSubs.size()), iv, fragInfo, rebuiltSubs);
 
-    m_decryptOut.Reserve(payload.GetDataSize() + dataOut.GetDataSize() + DECRYPTION_SVP_MARGIN);
-    m_decryptOut.SetDataSize(0);
+    fragInfo.m_decryptOut.Reserve(payload.GetDataSize() + dataOut.GetDataSize() +
+                                  DECRYPTION_SVP_MARGIN);
+    fragInfo.m_decryptOut.SetDataSize(0);
 
-    CdmBuffer buf = &m_decryptOut;
+    CdmBuffer buf = &fragInfo.m_decryptOut;
     CdmDecryptedBlock cdmOut;
     cdmOut.SetDecryptedBuffer(&buf);
 
@@ -670,7 +686,7 @@ AP4_Result CWVCencSingleSampleDecrypter::DecryptSampleData(AP4_UI32 poolId,
     }
 
     // Prefix (if any) + SVP-wrapped payload
-    dataOut.AppendData(m_decryptOut.GetData(), m_decryptOut.GetDataSize());
+    dataOut.AppendData(fragInfo.m_decryptOut.GetData(), fragInfo.m_decryptOut.GetDataSize());
 #else
     // Prefix (if IV) + raw payload
     dataOut.AppendData(payload.GetData(), payload.GetDataSize());
@@ -728,25 +744,26 @@ AP4_Result CWVCencSingleSampleDecrypter::DecryptSampleData(AP4_UI32 poolId,
 
   for (size_t i = 0; i < iterations; ++i)
   {
-    m_decryptIn.Reserve(dataIn.GetDataSize());
-    m_decryptIn.SetDataSize(0);
+    fragInfo.m_decryptIn.Reserve(dataIn.GetDataSize());
+    fragInfo.m_decryptIn.SetDataSize(0);
     size_t decryptInPos = absPos;
     if (useCbcDecrypt)
     {
-      UnpackSubsampleData(dataIn, decryptInPos, i, bytesOfCleartextData, bytesOfEncryptedData);
+      UnpackSubsampleData(fragInfo, dataIn, decryptInPos, i, bytesOfCleartextData,
+                          bytesOfEncryptedData);
     }
     else
     {
       for (size_t subsamplePos = 0; subsamplePos < subsampleCount; ++subsamplePos)
       {
-        UnpackSubsampleData(dataIn, absPos, subsamplePos, bytesOfCleartextData,
+        UnpackSubsampleData(fragInfo, dataIn, absPos, subsamplePos, bytesOfCleartextData,
                             bytesOfEncryptedData);
       }
     }
 
-    if (m_decryptIn.GetDataSize() > 0) // remember to include when calling setcdmsubsamples
+    if (fragInfo.m_decryptIn.GetDataSize() > 0) // remember to include when calling setcdmsubsamples
     {
-      SetCdmSubsamples(subsamples, useCbcDecrypt);
+      SetCdmSubsamples(fragInfo, subsamples, useCbcDecrypt);
     }
 
     else // we have nothing to decrypt in this iteration
@@ -765,9 +782,9 @@ AP4_Result CWVCencSingleSampleDecrypter::DecryptSampleData(AP4_UI32 poolId,
     }
 
     cdm::InputBuffer_2 cdmIn;
-    SetInput(cdmIn, m_decryptIn, 1, iv, fragInfo, subsamples);
-    m_decryptOut.SetDataSize(m_decryptIn.GetDataSize());
-    CdmBuffer buf = &m_decryptOut;
+    SetInput(cdmIn, fragInfo.m_decryptIn, 1, iv, fragInfo, subsamples);
+    fragInfo.m_decryptOut.SetDataSize(fragInfo.m_decryptIn.GetDataSize());
+    CdmBuffer buf = &fragInfo.m_decryptOut;
     CdmDecryptedBlock cdmOut;
     cdmOut.SetDecryptedBuffer(&buf);
 
@@ -779,16 +796,16 @@ AP4_Result CWVCencSingleSampleDecrypter::DecryptSampleData(AP4_UI32 poolId,
       size_t cipherPos = 0;
       if (useCbcDecrypt)
       {
-        RepackSubsampleData(dataIn, dataOut, absPos, cipherPos, i, bytesOfCleartextData,
-                            bytesOfEncryptedData);
+        RepackSubsampleData(fragInfo, dataIn, dataOut, absPos, cipherPos, i,
+                            bytesOfCleartextData, bytesOfEncryptedData);
       }
       else
       {
         size_t absPos = 0;
         for (unsigned int i{0}; i < subsampleCount; ++i)
         {
-          RepackSubsampleData(dataIn, dataOut, absPos, cipherPos, i, bytesOfCleartextData,
-                              bytesOfEncryptedData);
+          RepackSubsampleData(fragInfo, dataIn, dataOut, absPos, cipherPos, i,
+                              bytesOfCleartextData, bytesOfEncryptedData);
         }
       }
     }
