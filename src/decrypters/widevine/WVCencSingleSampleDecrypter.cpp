@@ -81,9 +81,12 @@ CWVCencSingleSampleDecrypter::~CWVCencSingleSampleDecrypter()
   // This decrypter can be used/shared with more streams "sessions"
   // since it is used wrapped in a shared_ptr the destructor will be called only
   // when the last stream "session" will be deleted, and so it can close the CDM session.
-  CloseSessionId();
 
+  // Detach first, it waits for a notification in progress: the CDM timers of the other sessions
+  // are still running, their notifications must not find the session ID while it is cleared
   m_cdmAdapter->DetachObserver(this);
+
+  CloseSessionId();
 }
 
 SResult CWVCencSingleSampleDecrypter::CreateSession(const std::vector<uint8_t>& pssh,

@@ -282,9 +282,9 @@ private:
   CdmAdapterClient* client_{nullptr};
   std::mutex client_mutex_;
   std::mutex decrypt_mutex_;
-  std::mutex m_closeSessionMutex;
-  std::atomic<bool> m_isClosingSession;
-  std::condition_variable m_sessionClosingCond;
+  std::mutex m_timerMutex;
+  std::atomic<bool> m_isStoppingTimers{false};
+  std::condition_variable m_timerCond;
   std::vector<std::future<void>> m_asyncTimerTasks;
 
   std::string key_system_;
