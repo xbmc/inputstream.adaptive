@@ -135,8 +135,6 @@ protected:
 private:
   void UpdateSampleDescription();
   void ParseTrafTfrf(AP4_UuidAtom* uuidAtom);
-  void ParseTrafSgpd(AP4_ContainerAtom* traf);
-  void ParseMoofPssh(AP4_ContainerAtom* moof);
 
   AP4_Track* m_track;
   AP4_UI32 m_poolId{0};
@@ -158,6 +156,7 @@ private:
   std::shared_ptr<DRM::DRMSession> m_drmSession;
   std::unique_ptr<CAdaptiveCencSampleDecrypter> m_decrypter;
   CryptoInfo m_readerCryptoInfo{};
+  std::vector<uint8_t> m_fragmentKid; // KID of the SEIG sample group of the current fragment
 
   std::shared_ptr<CLinearReader> m_lReader;
 };

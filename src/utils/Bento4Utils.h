@@ -55,5 +55,11 @@ public:
   std::vector<CencSeigGroupEntry> GetSeigEntries();
 };
 
+// \brief Get the KID that the SEIG sample group of a fragment assigns to its samples
+//        (key rotation, ISO/IEC 23001-7), a single KID per fragment is supported.
+// \param traf The TRAF atom
+// \return The KID, otherwise empty when the default KID of the track applies
+std::vector<std::uint8_t> GetTrafSeigKid(AP4_ContainerAtom* traf);
+
 } // namespace BENTO4
 } // namespace UTILS

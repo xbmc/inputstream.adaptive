@@ -10,7 +10,36 @@
 
 #include "utils/log.h"
 
+#include <algorithm>
+
 using namespace UTILS::BENTO4;
+
+std::vector<std::uint8_t> UTILS::BENTO4::GetTrafSeigKid(AP4_ContainerAtom* traf)
+{
+  AP4_Atom* childAtom{nullptr};
+  unsigned int atomIndex{0};
+
+  while ((childAtom = traf->GetChild(AP4_ATOM_TYPE_SGPD, atomIndex++)) != nullptr)
+  {
+    auto sgpdAtom = static_cast<FMP4SgpdAtom*>(childAtom);
+
+    if (sgpdAtom->GetGroupingType() != AP4_ATOM_TYPE('s', 'e', 'i', 'g'))
+      continue;
+
+    for (const CencSeigGroupEntry& entry : sgpdAtom->GetSeigEntries())
+    {
+      if (entry.isProtected != 1 || entry.keySets.empty())
+        continue;
+
+      // A KID of zeros is a placeholder
+      const std::vector<std::uint8_t>& kid = entry.keySets.front().kid;
+      if (std::any_of(kid.cbegin(), kid.cend(), [](std::uint8_t b) { return b != 0; }))
+        return kid;
+    }
+    break; // Assume that only a single SGPD can contains SEIG
+  }
+  return {};
+}
 
 std::vector<CencSeigGroupEntry> UTILS::BENTO4::FMP4SgpdAtom::GetSeigEntries()
 {
