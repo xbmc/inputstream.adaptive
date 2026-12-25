@@ -477,6 +477,17 @@ bool CFragmentedSampleReader::GetInformation(kodi::addon::InputstreamInfo& info)
   return isChanged;
 }
 
+bool CFragmentedSampleReader::UpdateCryptoSession(kodi::addon::InputstreamInfo& info)
+{
+  if (m_cryptoSessionId.empty() || m_cryptoSessionId == info.GetCryptoSession().GetSessionId())
+    return false;
+
+  kodi::addon::StreamCryptoSession cryptoSession = info.GetCryptoSession();
+  cryptoSession.SetSessionId(m_cryptoSessionId);
+  info.SetCryptoSession(cryptoSession);
+  return true;
+}
+
 bool CFragmentedSampleReader::TimeSeek(uint64_t pts, PtsType ptsType)
 {
   // compensate the pts diff with the manifest timing
@@ -653,8 +664,17 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
 
       m_fragmentKid = BENTO4::GetTrafSeigKid(traf);
       m_isFragmentFailed = false;
-      if (m_drmSession && !m_fragmentKid.empty())
-        m_drmSession->decrypter->RequestKey(m_fragmentKid, moof);
+      if (m_drmSession)
+      {
+        // Without a SEIG KID the session that provides the default KID is only looked up
+        const std::string sessionId =
+            m_fragmentKid.empty()
+                ? m_drmSession->decrypter->RequestKey(DRM::ConvertKidStrToBytes(m_drmSession->kid),
+                                                      nullptr)
+                : m_drmSession->decrypter->RequestKey(m_fragmentKid, moof);
+        if (!sessionId.empty())
+          m_cryptoSessionId = sessionId;
+      }
 
       bool isDefaultProtected{true};
       AP4_ContainerAtom* schi = m_protectedDesc->GetSchemeInfo()->GetSchiAtom();

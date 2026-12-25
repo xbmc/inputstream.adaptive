@@ -1128,17 +1128,20 @@ void CWVCencSingleSampleDecrypter::AddKeyId(const std::vector<uint8_t>& keyId)
   }
 }
 
-void CWVCencSingleSampleDecrypter::RequestKey(const std::vector<uint8_t>& keyId,
-                                              AP4_ContainerAtom* moof)
+std::string CWVCencSingleSampleDecrypter::RequestKey(const std::vector<uint8_t>& keyId,
+                                                     AP4_ContainerAtom* moof)
 {
+  if (!moof)
+    return {};
+
   std::lock_guard<std::recursive_mutex> lock(g_sessionMutex);
 
   if (HasKeyId(keyId))
-    return;
+    return {};
 
   AP4_PsshAtom* psshAtom = BENTO4::FindMoofPssh(moof, DRM::ID_WIDEVINE);
   if (!psshAtom)
-    return;
+    return {};
 
   const AP4_DataBuffer& data = psshAtom->GetData();
   const std::vector<uint8_t> pssh =
@@ -1147,7 +1150,7 @@ void CWVCencSingleSampleDecrypter::RequestKey(const std::vector<uint8_t>& keyId,
   // The PSSH is repeated on each segment, do not request again a license that has just failed
   const auto now = std::chrono::steady_clock::now();
   if (pssh == m_keyRequestPssh && now - m_keyRequestTime < KEY_REQUEST_RETRY_DELAY)
-    return;
+    return {};
   m_keyRequestPssh = pssh;
   m_keyRequestTime = now;
 
@@ -1189,7 +1192,7 @@ void CWVCencSingleSampleDecrypter::RequestKey(const std::vector<uint8_t>& keyId,
     m_strSession = prevSession;
     if (!prevSession.empty())
       m_oldSessions.pop_back();
-    return;
+    return {};
   }
 
   if (m_oldSessions.size() > MAX_OLD_SESSIONS)
@@ -1198,4 +1201,6 @@ void CWVCencSingleSampleDecrypter::RequestKey(const std::vector<uint8_t>& keyId,
     std::lock_guard<std::mutex> keysLock(m_keysMutex);
     m_oldSessions.pop_front();
   }
+
+  return {};
 }

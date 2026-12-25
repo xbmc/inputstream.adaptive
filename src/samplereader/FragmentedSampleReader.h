@@ -112,6 +112,7 @@ public:
   uint64_t GetDuration() const override;
   bool IsEncrypted() const override;
   bool GetInformation(kodi::addon::InputstreamInfo& info) override;
+  bool UpdateCryptoSession(kodi::addon::InputstreamInfo& info) override;
   bool TimeSeek(uint64_t pts, PtsType ptsType) override;
   void SetPTSOffset(uint64_t offset) override;
   int64_t GetPTSDiff() const override { return m_ptsDiff; }
@@ -158,6 +159,7 @@ private:
   CryptoInfo m_readerCryptoInfo{};
   std::vector<uint8_t> m_fragmentKid; // KID of the SEIG sample group of the current fragment
   bool m_isFragmentFailed{false}; // A decrypt failure of the current fragment has been counted
+  std::string m_cryptoSessionId; // CDM session to be used by the player for the current fragment
 
   std::shared_ptr<CLinearReader> m_lReader;
 };

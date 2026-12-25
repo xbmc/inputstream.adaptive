@@ -12,7 +12,10 @@
 #include "decrypters/HelperWv.h"
 #include "decrypters/IDecrypter.h"
 
+#include <chrono>
+#include <deque>
 #include <map>
+#include <mutex>
 #include <string_view>
 
 class CJNIMediaDrm;
@@ -67,6 +70,8 @@ public:
 
   void RequestNewKeys() { m_isKeyUpdateRequested = true; };
 
+  std::string RequestKey(const std::vector<uint8_t>& keyId, AP4_ContainerAtom* moof) override;
+
   // IWVObserver interface
   void OnNotify(const CdmMessage& message) override;
   void OnKeyStatusChangeNotify(const std::string& sessionId,
@@ -87,6 +92,7 @@ private:
     uint32_t cipher_bytes;
   };
 
+  void CloseSession(const std::string& sessionId);
   bool ProvisionRequest();
   bool GetKeyRequest(std::vector<uint8_t>& keyRequestData);
   bool KeyUpdateRequest(bool waitForKeys, bool skipSessionMessage);
@@ -109,6 +115,11 @@ private:
 
   std::string m_sessionId;
   std::vector<char> m_sessionIdVec;
+  // Sessions replaced by key rotation, kept open for the samples that are still buffered
+  std::deque<std::string> m_oldSessions;
+  std::mutex m_keyRequestMutex;
+  std::mutex m_keysMutex; // Guards m_keys and m_sessionId, MediaDrm notifies from another thread
+  std::chrono::steady_clock::time_point m_keyRequestTime; // Last license request of RequestKey
   std::vector<uint8_t> m_keyRequestData;
   std::vector<DRM::KeyInfo> m_keys;
 
