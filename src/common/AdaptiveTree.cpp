@@ -25,6 +25,11 @@
 using namespace PLAYLIST;
 using namespace UTILS;
 
+namespace
+{
+constexpr uint64_t LAST_SEGMENT_TOLERANCE_MS = 100;
+} // unnamed namespace
+
 namespace adaptive
 {
   AdaptiveTree::AdaptiveTree(const AdaptiveTree& left) : AdaptiveTree()
@@ -365,12 +370,21 @@ namespace adaptive
         const uint64_t pDurMs = segPeriod->GetDuration() * 1000 / segPeriod->GetTimescale();
         const uint64_t pEndPtsMs = segPeriod->GetStart() + pDurMs;
 
-        const uint64_t segEndPtsMs = segment->m_endPts * 1000 / segRep->GetTimescale();
+        uint64_t segEndPts = segment->m_endPts;
+        // The times of a SegmentTimeline start from the presentationTimeOffset
+        if (segRep->HasSegmentTemplate() && segRep->GetSegmentTemplate()->HasTimeline())
+          segEndPts -= std::min(segEndPts, segRep->GetSegmentTemplate()->GetPresTimeOffset());
+
+        // Split to not overflow with an epoch based PTS on a high timescale
+        const uint64_t timescale = segRep->GetTimescale();
+        const uint64_t segEndPtsMs =
+            segEndPts / timescale * 1000 + segEndPts % timescale * 1000 / timescale;
 
         LOG::LogF(LOGDEBUG, "Check for last segment (period end PTS: %llu, segment end PTS: %llu)",
                   pEndPtsMs, segEndPtsMs);
 
-        return segEndPtsMs >= pEndPtsMs;
+        // Period times are rounded to ms, and audio can end some frames before the period
+        return segEndPtsMs + LAST_SEGMENT_TOLERANCE_MS >= pEndPtsMs;
       }
     }
     else

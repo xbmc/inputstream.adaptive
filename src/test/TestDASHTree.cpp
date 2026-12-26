@@ -879,3 +879,57 @@ TEST_F(DASHTreeTest, SkipTrickModeAdaptationSet)
   EXPECT_EQ(adpSets[0]->GetRepresentations()[0]->GetId(), "2");
   EXPECT_EQ(adpSets[1]->GetId(), "3");
 }
+
+TEST_F(DASHTreeTest, IsLastSegmentLivePeriodSwitch)
+{
+  // Epoch based period starts, presentationTimeOffset and a timescale of 10000000
+  OpenTestFile("mpd/live_period_switch.mpd");
+
+  auto lastSegment = [this](size_t period, size_t adpSet, size_t fromBack)
+  {
+    auto& p = tree->m_periods[period];
+    auto* rep = p->GetAdaptationSets()[adpSet]->GetRepresentations()[0].get();
+    return tree->IsLastSegment(p.get(), rep,
+                               *rep->Timeline().Get(rep->Timeline().GetSize() - 1 - fromBack));
+  };
+
+  // Periods completed by a following one, the audio of the first ends 14 ms before the period
+  for (size_t period : {0, 1})
+  {
+    for (size_t adpSet : {0, 1})
+    {
+      EXPECT_TRUE(lastSegment(period, adpSet, 0));
+      EXPECT_FALSE(lastSegment(period, adpSet, 1));
+    }
+  }
+  // The live edge period has no end yet
+  EXPECT_FALSE(lastSegment(2, 0, 0));
+  EXPECT_FALSE(lastSegment(2, 1, 0));
+}
+
+TEST_F(DASHTreeAdaptiveStreamTest, StopWaitingWhenPeriodEnds)
+{
+  OpenTestFile("mpd/live_period_switch.mpd");
+
+  // The live edge period, its end is not known yet
+  auto* period = tree->m_periods[2].get();
+  tree->m_currentPeriod = period;
+  SetTestStream(NewStream(period->GetAdaptationSets()[0].get()));
+  testStream->start_stream();
+  ReadSegments(testStream, 16, 8);
+
+  // No more segments yet, the stream has to wait for them
+  bool isEos{false};
+  EXPECT_FALSE(testStream->seek(0, isEos));
+  EXPECT_FALSE(isEos);
+  EXPECT_TRUE(testStream->OnSampleRequested());
+
+  // A manifest update with a new period sets the end of this one
+  period->SetDuration(period->GetTlDuration());
+
+  // Stop waiting, so that a read can end the stream
+  std::this_thread::sleep_for(std::chrono::milliseconds(600)); // OnSampleRequested rate limit
+  EXPECT_FALSE(testStream->OnSampleRequested());
+  EXPECT_FALSE(testStream->seek(0, isEos));
+  EXPECT_TRUE(isEos);
+}

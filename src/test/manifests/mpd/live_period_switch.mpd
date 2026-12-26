@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD availabilityStartTime="2011-03-01T00:00:12Z" minBufferTime="PT4.0S" minimumUpdatePeriod="PT4.0S" profiles="urn:mpeg:dash:profile:isoff-live:2011" publishTime="2026-12-26T13:29:44.343Z" suggestedPresentationDelay="PT4.0S" timeShiftBufferDepth="PT5M0.000000S" type="dynamic" xmlns="urn:mpeg:dash:schema:mpd:2011">
+  <Period id="2535" start="PT138709H26M22.1061190S">
+    <AdaptationSet mimeType="video/mp4" par="16:9" segmentAlignment="true" startWithSAP="1">
+      <SegmentTemplate initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Time$.mp4" presentationTimeOffset="4993539821061190" timescale="10000000">
+        <SegmentTimeline>
+          <S d="35666666" t="4993539821061190"/>
+          <S d="40000000" r="12" t="4993539856727856"/>
+          <S d="16000000" t="4993540376727856"/>
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation bandwidth="4830000" codecs="avc1.64001f" frameRate="30" height="720" id="stream_05" sar="1:1" scanType="progressive" width="1280"/>
+    </AdaptationSet>
+    <AdaptationSet lang="eng" mimeType="audio/mp4" segmentAlignment="true" startWithSAP="1">
+      <Label>eng</Label>
+      <SegmentTemplate initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Time$.mp4" presentationTimeOffset="4993539821207856" timescale="10000000">
+        <SegmentTimeline>
+          <S d="35626667" t="4993539821207856"/>
+          <S d="39893333" t="4993539856834523"/>
+          <S d="40106667" t="4993539896727856"/>
+          <S d="39893333" t="4993539936834523"/>
+          <S d="40106667" t="4993539976727856"/>
+          <S d="39893333" t="4993540016834523"/>
+          <S d="40106667" t="4993540056727856"/>
+          <S d="39893333" t="4993540096834523"/>
+          <S d="40106667" t="4993540136727856"/>
+          <S d="39893333" t="4993540176834523"/>
+          <S d="40106667" t="4993540216727856"/>
+          <S d="39893333" t="4993540256834523"/>
+          <S d="40106667" t="4993540296727856"/>
+          <S d="39893333" t="4993540336834523"/>
+          <S d="16000000" t="4993540376727856"/>
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation audioSamplingRate="48000" bandwidth="128000" codecs="mp4a.40.2" id="stream_08"/>
+    </AdaptationSet>
+  </Period>
+  <Period id="2536" start="PT138709H27M19.2727856S">
+    <AdaptationSet mimeType="video/mp4" par="16:9" segmentAlignment="true" startWithSAP="1">
+      <SegmentTemplate initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Time$.mp4" presentationTimeOffset="4993540392727856" timescale="10000000">
+        <SegmentTimeline>
+          <S d="24000000" t="4993540392727856"/>
+          <S d="40000000" r="27" t="4993540416727856"/>
+          <S d="55666667" t="4993541536727856"/>
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation bandwidth="4830000" codecs="avc1.64001f" frameRate="30" height="720" id="stream_05" sar="1:1" scanType="progressive" width="1280"/>
+    </AdaptationSet>
+    <AdaptationSet lang="eng" mimeType="audio/mp4" segmentAlignment="true" startWithSAP="1">
+      <Label>eng</Label>
+      <SegmentTemplate initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Time$.mp4" presentationTimeOffset="4993540392727856" timescale="10000000">
+        <SegmentTimeline>
+          <S d="24106667" t="4993540392727856"/>
+          <S d="39893333" t="4993540416834523"/>
+          <S d="40106667" t="4993540456727856"/>
+          <S d="39893333" t="4993540496834523"/>
+          <S d="40106667" t="4993540536727856"/>
+          <S d="39893333" t="4993540576834523"/>
+          <S d="40106667" t="4993540616727856"/>
+          <S d="39893333" t="4993540656834523"/>
+          <S d="40106667" t="4993540696727856"/>
+          <S d="39893333" t="4993540736834523"/>
+          <S d="40106667" t="4993540776727856"/>
+          <S d="39893333" t="4993540816834523"/>
+          <S d="40106667" t="4993540856727856"/>
+          <S d="39893333" t="4993540896834523"/>
+          <S d="40106667" t="4993540936727856"/>
+          <S d="39893333" t="4993540976834523"/>
+          <S d="40106667" t="4993541016727856"/>
+          <S d="39893333" t="4993541056834523"/>
+          <S d="40106667" t="4993541096727856"/>
+          <S d="39893333" t="4993541136834523"/>
+          <S d="40106667" t="4993541176727856"/>
+          <S d="39893333" t="4993541216834523"/>
+          <S d="40106667" t="4993541256727856"/>
+          <S d="39893333" t="4993541296834523"/>
+          <S d="40106667" t="4993541336727856"/>
+          <S d="39893333" t="4993541376834523"/>
+          <S d="40106667" t="4993541416727856"/>
+          <S d="39893333" t="4993541456834523"/>
+          <S d="40106667" t="4993541496727856"/>
+          <S d="55680000" t="4993541536834523"/>
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation audioSamplingRate="48000" bandwidth="128000" codecs="mp4a.40.2" id="stream_08"/>
+    </AdaptationSet>
+  </Period>
+  <Period id="2537" start="PT138709H29M19.2394523S">
+    <AdaptationSet mimeType="video/mp4" par="16:9" segmentAlignment="true" startWithSAP="1">
+      <SegmentTemplate initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Time$.mp4" presentationTimeOffset="4993541592394523" timescale="10000000">
+        <SegmentTimeline>
+          <S d="24333333" t="4993541592394523"/>
+          <S d="40000000" r="5" t="4993541616727856"/>
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation bandwidth="4830000" codecs="avc1.64001f" frameRate="30" height="720" id="stream_05" sar="1:1" scanType="progressive" width="1280"/>
+    </AdaptationSet>
+    <AdaptationSet lang="eng" mimeType="audio/mp4" segmentAlignment="true" startWithSAP="1">
+      <Label>eng</Label>
+      <SegmentTemplate initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/$Time$.mp4" presentationTimeOffset="4993541592514523" timescale="10000000">
+        <SegmentTimeline>
+          <S d="24320000" t="4993541592514523"/>
+          <S d="39893333" t="4993541616834523"/>
+          <S d="40106667" t="4993541656727856"/>
+          <S d="39893333" t="4993541696834523"/>
+          <S d="40106667" t="4993541736727856"/>
+          <S d="39893333" t="4993541776834523"/>
+          <S d="40106667" t="4993541816727856"/>
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation audioSamplingRate="48000" bandwidth="128000" codecs="mp4a.40.2" id="stream_08"/>
+    </AdaptationSet>
+  </Period>
+</MPD>
