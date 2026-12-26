@@ -10,7 +10,51 @@
 
 #include "utils/log.h"
 
+#include <algorithm>
+#include <cstring>
+
 using namespace UTILS::BENTO4;
+
+std::vector<std::uint8_t> UTILS::BENTO4::GetTrafSeigKid(AP4_ContainerAtom* traf)
+{
+  AP4_Atom* childAtom{nullptr};
+  unsigned int atomIndex{0};
+
+  while ((childAtom = traf->GetChild(AP4_ATOM_TYPE_SGPD, atomIndex++)) != nullptr)
+  {
+    auto sgpdAtom = static_cast<FMP4SgpdAtom*>(childAtom);
+
+    if (sgpdAtom->GetGroupingType() != AP4_ATOM_TYPE('s', 'e', 'i', 'g'))
+      continue;
+
+    for (const CencSeigGroupEntry& entry : sgpdAtom->GetSeigEntries())
+    {
+      if (entry.isProtected != 1 || entry.keySets.empty())
+        continue;
+
+      // A KID of zeros is a placeholder
+      const std::vector<std::uint8_t>& kid = entry.keySets.front().kid;
+      if (std::any_of(kid.cbegin(), kid.cend(), [](std::uint8_t b) { return b != 0; }))
+        return kid;
+    }
+    break; // Assume that only a single SGPD can contains SEIG
+  }
+  return {};
+}
+
+AP4_PsshAtom* UTILS::BENTO4::FindMoofPssh(AP4_ContainerAtom* moof, const std::uint8_t* systemId)
+{
+  AP4_Atom* childAtom{nullptr};
+  unsigned int atomIndex{0};
+
+  while ((childAtom = moof->GetChild(AP4_ATOM_TYPE_PSSH, atomIndex++)) != nullptr)
+  {
+    AP4_PsshAtom* psshAtom = AP4_DYNAMIC_CAST(AP4_PsshAtom, childAtom);
+    if (psshAtom && std::memcmp(psshAtom->GetSystemId(), systemId, 16) == 0)
+      return psshAtom;
+  }
+  return nullptr;
+}
 
 std::vector<CencSeigGroupEntry> UTILS::BENTO4::FMP4SgpdAtom::GetSeigEntries()
 {

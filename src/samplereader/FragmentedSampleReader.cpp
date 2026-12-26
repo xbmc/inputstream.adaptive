@@ -28,6 +28,7 @@
 
 #include <bento4/Ap4SencAtom.h>
 
+#include <algorithm>
 #include <limits>
 
 using namespace UTILS;
@@ -38,6 +39,40 @@ constexpr uint8_t MP4_TFRFBOX_UUID[] = {0xd4, 0x80, 0x7e, 0xf2, 0xca, 0x39, 0x46
                                         0x8e, 0x54, 0x26, 0xcb, 0x9e, 0x46, 0xa7, 0x9f};
 
 constexpr AP4_UI32 FMP4_SAMPLE_FORMAT_WVTT = AP4_ATOM_TYPE('w', 'v', 't', 't');
+
+/*!
+ * \brief Read the MOOF atom of the first media segment, the stream is set back to its position.
+ * \param stream The stream, positioned at the end of the init segment
+ * \return The MOOF atom, otherwise nullptr
+ */
+std::unique_ptr<AP4_Atom> ReadFirstMoof(AP4_ByteStream& stream)
+{
+  AP4_Position startPos{0};
+  stream.Tell(startPos);
+
+  AP4_DefaultAtomFactory atomFactory;
+  std::unique_ptr<AP4_Atom> atom;
+  // Other atoms can precede the MOOF (e.g. STYP, SIDX, EMSG)
+  AP4_Position atomPos{startPos};
+  for (unsigned int i = 0; i < 8; ++i)
+  {
+    stream.Tell(atomPos);
+    AP4_Atom* nextAtom{nullptr};
+    if (AP4_FAILED(atomFactory.CreateAtomFromStream(stream, nextAtom)))
+      break;
+
+    atom.reset(nextAtom);
+    if (atom->GetType() == AP4_ATOM_TYPE_MOOF || atom->GetType() == AP4_ATOM_TYPE_MDAT)
+      break;
+  }
+  // An init segment that has atoms after the MOOV is no longer buffered, restart from the MOOF
+  if (AP4_FAILED(stream.Seek(startPos)) && AP4_FAILED(stream.Seek(atomPos)))
+    return nullptr;
+
+  if (atom && atom->GetType() != AP4_ATOM_TYPE_MOOF)
+    atom.reset();
+  return atom;
+}
 } // unnamed namespace
 
 
@@ -143,9 +178,38 @@ std::vector<DRM::DRMInfo> CFragmentedSampleReader::GetInitDRMInfo()
 
     AP4_Array<AP4_PsshAtom>& pssh{movie.GetPsshAtoms()};
 
+    std::vector<AP4_PsshAtom*> psshAtoms;
     for (unsigned int i = 0; i < pssh.ItemCount(); ++i)
+      psshAtoms.emplace_back(&pssh[i]);
+
+    // Some streams with key rotation provide the PSSH and the KID by the media segments only,
+    // the default KID is missing or a placeholder of zeros
+    std::unique_ptr<AP4_Atom> moofAtom;
+    if (psshAtoms.empty() &&
+        std::all_of(defaultKid.cbegin(), defaultKid.cend(), [](uint8_t b) { return b == 0; }))
     {
-      AP4_PsshAtom& psshAtom = pssh[i];
+      moofAtom = ReadFirstMoof(*m_lReader->GetByteStream());
+      AP4_ContainerAtom* moof = AP4_DYNAMIC_CAST(AP4_ContainerAtom, moofAtom.get());
+      AP4_ContainerAtom* traf =
+          moof ? AP4_DYNAMIC_CAST(AP4_ContainerAtom, moof->GetChild(AP4_ATOM_TYPE_TRAF)) : nullptr;
+      if (traf)
+      {
+        const std::vector<uint8_t> seigKid = BENTO4::GetTrafSeigKid(traf);
+        if (!seigKid.empty())
+          defaultKid = seigKid;
+
+        AP4_Atom* atom{nullptr};
+        for (unsigned int i = 0; (atom = moof->GetChild(AP4_ATOM_TYPE_PSSH, i)) != nullptr; ++i)
+        {
+          if (AP4_PsshAtom* psshAtom = AP4_DYNAMIC_CAST(AP4_PsshAtom, atom))
+            psshAtoms.emplace_back(psshAtom);
+        }
+      }
+    }
+
+    for (AP4_PsshAtom* psshAtomPtr : psshAtoms)
+    {
+      AP4_PsshAtom& psshAtom = *psshAtomPtr;
 
       const AP4_DataBuffer& dataBuf = psshAtom.GetData();
       const std::vector<uint8_t> psshData{dataBuf.GetData(),
@@ -304,7 +368,13 @@ AP4_Result CFragmentedSampleReader::ReadSample()
                                                         NULL, streamType)))
       {
         LOG::Log(LOGERROR, "Decrypt Sample returns failure!");
-        if (++m_failCount > 50)
+        // With key rotation the license is requested again at the next fragment,
+        // so count the failed fragments rather than the failed samples
+        if (m_fragmentKid.empty() || !m_isFragmentFailed)
+          ++m_failCount;
+        m_isFragmentFailed = true;
+
+        if (m_failCount > 50)
         {
           Reset(true);
           return result;
@@ -405,6 +475,17 @@ bool CFragmentedSampleReader::GetInformation(kodi::addon::InputstreamInfo& info)
   m_bSampleDescChanged = false;
 
   return isChanged;
+}
+
+bool CFragmentedSampleReader::UpdateCryptoSession(kodi::addon::InputstreamInfo& info)
+{
+  if (m_cryptoSessionId.empty() || m_cryptoSessionId == info.GetCryptoSession().GetSessionId())
+    return false;
+
+  kodi::addon::StreamCryptoSession cryptoSession = info.GetCryptoSession();
+  cryptoSession.SetSessionId(m_cryptoSessionId);
+  info.SetCryptoSession(cryptoSession);
+  return true;
 }
 
 bool CFragmentedSampleReader::TimeSeek(uint64_t pts, PtsType ptsType)
@@ -581,8 +662,19 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
       if (!traf)
         return AP4_ERROR_INVALID_FORMAT;
 
-      ParseMoofPssh(moof);
-      ParseTrafSgpd(traf);
+      m_fragmentKid = BENTO4::GetTrafSeigKid(traf);
+      m_isFragmentFailed = false;
+      if (m_drmSession)
+      {
+        // Without a SEIG KID the session that provides the default KID is only looked up
+        const std::string sessionId =
+            m_fragmentKid.empty()
+                ? m_drmSession->decrypter->RequestKey(DRM::ConvertKidStrToBytes(m_drmSession->kid),
+                                                      nullptr)
+                : m_drmSession->decrypter->RequestKey(m_fragmentKid, moof);
+        if (!sessionId.empty())
+          m_cryptoSessionId = sessionId;
+      }
 
       bool isDefaultProtected{true};
       AP4_ContainerAtom* schi = m_protectedDesc->GetSchemeInfo()->GetSchiAtom();
@@ -649,8 +741,9 @@ AP4_Result CFragmentedSampleReader::ProcessMoof(AP4_ContainerAtom* moof,
 SUCCESS:
   if (m_drmSession && m_codecHandler)
   {
-    //! @todo: if the media segment/package provide a different KID, the decrypter should be informed (key rotation)
-    std::vector<uint8_t> kid = DRM::ConvertKidStrToBytes(m_drmSession->kid);
+    // With key rotation the KID is provided by the SEIG sample group of the fragment
+    const std::vector<uint8_t> kid =
+        m_fragmentKid.empty() ? DRM::ConvertKidStrToBytes(m_drmSession->kid) : m_fragmentKid;
 
     if (AP4_FAILED(m_drmSession->decrypter->SetFragmentInfo(
             m_poolId, kid, m_codecHandler->m_naluLengthSize, m_codecHandler->m_extraData,
@@ -779,63 +872,6 @@ void CFragmentedSampleReader::ParseTrafTfrf(AP4_UuidAtom* uuidAtom)
       return;
     }
     m_observer->OnTFRFatom(time, duration, m_track->GetMediaTimeScale());
-  }
-}
-
-void CFragmentedSampleReader::ParseTrafSgpd(AP4_ContainerAtom* traf)
-{
-  std::vector<BENTO4::CencSeigGroupEntry> seigEntries;
-
-  AP4_Atom* childAtom{nullptr};
-  unsigned int atomIndex{0};
-
-  while ((childAtom = traf->GetChild(AP4_ATOM_TYPE_SGPD, atomIndex++)) != nullptr)
-  {
-    auto sgpdAtom = static_cast<BENTO4::FMP4SgpdAtom*>(childAtom);
-
-    if (sgpdAtom->GetGroupingType() != AP4_ATOM_TYPE('s', 'e', 'i', 'g'))
-      continue;
-
-    seigEntries = sgpdAtom->GetSeigEntries();
-
-    break; // Assume that only a single SGPD can contains SEIG
-  }
-
-  if (!seigEntries.empty())
-  {
-    //! @todo: Key rotation feature not implemented
-    LOG::LogF(LOGDEBUG, "Found TRAF/SGPD/SEIG boxes with %zu entries", seigEntries.size());
-    for (auto& entry : seigEntries)
-    {
-      if (entry.isProtected && !entry.keySets.empty())
-      {
-        LOG::LogF(LOGDEBUG, "Protected SEIG box entry have %zu key sets", entry.keySets.size());
-      }
-    }
-  }
-}
-
-void CFragmentedSampleReader::ParseMoofPssh(AP4_ContainerAtom* moof)
-{
-  std::vector<AP4_PsshAtom*> psshEntries;
-
-  AP4_Atom* childAtom{nullptr};
-  unsigned int atomIndex{0};
-
-  while ((childAtom = moof->GetChild(AP4_ATOM_TYPE_PSSH, atomIndex++)) != nullptr)
-  {
-    auto psshAtom = static_cast<AP4_PsshAtom*>(childAtom);
-    psshEntries.emplace_back(psshAtom);
-  }
-
-  if (!psshEntries.empty())
-  {
-    //! @todo: Media segments can contains PSSH also when there is no Key rotation
-    //! @todo: Key rotation feature not implemented
-    //! Possible use case: MPD dont provide KID/PSSH and init segment has default KID 00000000000000000000000000000000
-    //! a placeholder that means no default KID, so its needed initialize DRM later time when we can
-    //! parse a media segment with a PSSH (or SEIG box)
-    LOG::LogF(LOGDEBUG, "Found %zu PSSH on media segment", psshEntries.size());
   }
 }
 
