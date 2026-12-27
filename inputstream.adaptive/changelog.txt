@@ -1,3 +1,10 @@
+v22.3.25 (2026-12-27)
+- Fix to prevent buffering stalls during manifest updates
+- Improvements to reduce CPU load during sample-reading when are time-consuming
+- Fix small memory leak on android
+- Fix playback stop during ADS with TS streams
+- Updated translations
+
 v22.3.24 (2026-11-01)
 - Fix TTML subtitles problem caused by wrong parsing of cue timing
 - Improved audio/video seek with WebM
