@@ -369,6 +369,39 @@ TEST_F(HLSTreeTest, LiveUpdateWithUnknownDiscontinuitySequence)
   EXPECT_EQ(p2repr->GetStartNumber(), 240);
 }
 
+TEST_F(HLSTreeTest, LiveWaitingStreamLeavesOutdatedPeriod)
+{
+  OpenTestFileMaster("hls/1v_master.m3u8", "https://foo.bar/master.m3u8");
+  std::string var_download_url = tree->m_currentRepr->GetSourceUrl();
+
+  bool ret = OpenTestFileVariant("hls/ts_live_discseq_upd_1.m3u8", var_download_url,
+                                 tree->m_currentPeriod, tree->m_currentAdpSet, tree->m_currentRepr);
+  ASSERT_EQ(ret, true);
+
+  TestAdaptiveStream stream(tree, tree->m_currentAdpSet, tree->m_currentRepr);
+  stream.start_stream();
+
+  // Consume all segments, so that the stream waits for new ones
+  uint8_t buf[16];
+  for (int i = 0; i < 10 && !stream.IsWaitingForSegment(); ++i)
+  {
+    stream.read(buf, sizeof(buf));
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_EQ(stream.IsWaitingForSegment(), true);
+  EXPECT_EQ(stream.OnSampleRequested(), true);
+
+  // The update moves the segments to a new period and empties the one in use
+  ret = OpenTestFileVariant("hls/ts_live_discseq_upd_2.m3u8", var_download_url,
+                            tree->m_currentPeriod, tree->m_currentAdpSet, tree->m_currentRepr);
+  ASSERT_EQ(ret, true);
+
+  // OnSampleRequested checks the state at intervals of 500 ms
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  EXPECT_EQ(stream.OnSampleRequested(), false);
+  EXPECT_EQ(stream.read(buf, sizeof(buf)), 0);
+}
+
 TEST_F(HLSTreeTest, MultipleEncryptionSequence)
 {
   testHelper::effectiveUrl = "https://foo.bar/hls/video/stream_name/master.m3u8";
