@@ -1,3 +1,9 @@
+v23.0.2 (2026-12-27)
+- Fix playback stop during ADS with TS streams
+- Fix and improved seek A/V sync, seek latency and segment-boundary media loss
+- Fix WebAssembly builds to prevent to load Widevine CDM
+- Fix AnnexB parsing in the TS demuxer which was causing clock jumps
+
 v23.0.1 (2026-12-08)
 - BREAKING CHANGE: The following DRM properties, deprecated on v22, are no longer supported:
 inputstream.adaptive.license_type
