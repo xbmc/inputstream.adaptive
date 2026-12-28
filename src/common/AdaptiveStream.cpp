@@ -1317,9 +1317,12 @@ bool adaptive::AdaptiveStream::OnSampleRequested()
       if (thread_data_->State() != THREADDATA::ThState::RUNNING)
         return false;
 
-      // Unlocks buffering wait, if a segment exists and the buffer level is full
-      m_isWaitingForSegment = !current_rep_->GetNextSegment() ||
-                              m_segBuffers.GetSizeDownloaded() < m_segBuffers.GetSize();
+      // Unlocks buffering wait, if a segment exists and the buffer level is full,
+      // or if the period has ended, so that the stream can end
+      m_isWaitingForSegment =
+          (!current_rep_->GetNextSegment() &&
+           !m_tree->IsLastSegment(current_period_, current_rep_, current_rep_->current_segment_)) ||
+          m_segBuffers.GetSizeDownloaded() < m_segBuffers.GetSize();
 
       if (!m_isWaitingForSegment)
       {
