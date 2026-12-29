@@ -802,7 +802,7 @@ bool adaptive::AdaptiveStream::ensureSegment()
       // to avoid overloading servers with too requests
       if (SecondsSinceUpdate() > 1)
       {
-        m_tree->OnRequestSegments(current_period_, current_adp_, current_rep_);
+        m_tree->OnRequestSegments(current_period_, current_adp_, current_rep_, previous_rep_);
         // OnRequestSegments updates the manifest and by that can add and remove periods,
         // refresh while updates are still blocked. Note that for these streams
         // (HasManifestUpdatesSegs) the tree update thread does not perform any update.
@@ -819,6 +819,7 @@ bool adaptive::AdaptiveStream::ensureSegment()
     {
       const SegmentBuffer& currSegBuff = m_segBuffers.FrontSeg();
       current_rep_->SetIsEnabled(false);
+      previous_rep_ = current_rep_;
       current_rep_ = currSegBuff.rep;
       current_rep_->current_segment_ = currSegBuff.segment;
       current_rep_->SetIsEnabled(true);
@@ -1414,6 +1415,7 @@ void adaptive::AdaptiveStream::Stop()
 void adaptive::AdaptiveStream::clear()
 {
   current_adp_ = 0;
+  previous_rep_ = nullptr;
 
   if (current_rep_)
     current_rep_->current_segment_.reset();

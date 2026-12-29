@@ -1332,12 +1332,22 @@ void adaptive::CHLSTree::OnAlignSegment(PLAYLIST::CPeriod* period,
 
 void adaptive::CHLSTree::OnRequestSegments(PLAYLIST::CPeriod* period,
                                            PLAYLIST::CAdaptationSet* adp,
-                                           PLAYLIST::CRepresentation* rep)
+                                           PLAYLIST::CRepresentation* rep,
+                                           PLAYLIST::CRepresentation* previousRep)
 {
   if (rep->IsIncludedStream())
     return;
 
-  ProcessChildManifest(period, adp, rep);
+  std::optional<size_t> inferenceReprPos;
+  if (rep->Timeline().IsEmpty() && previousRep)
+  {
+    const size_t previousReprPos = GetPtrPosition(adp->GetRepresentations(), previousRep);
+    if (previousReprPos != std::string::npos)
+      inferenceReprPos = previousReprPos;
+  }
+
+  ProcessChildManifest(period, adp, rep, PLAYLIST::SEGMENT_NO_NUMBER, false,
+                       inferenceReprPos);
 }
 
 void adaptive::CHLSTree::OnPeriodChange()

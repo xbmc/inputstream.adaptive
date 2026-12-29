@@ -153,6 +153,12 @@ public:
                        PLAYLIST::CRepresentation* previousRep,
                        PLAYLIST::CRepresentation* currentRep);
 
+  void RunRequestSegments(std::string manifestFile,
+                          PLAYLIST::CPeriod* period,
+                          PLAYLIST::CAdaptationSet* adp,
+                          PLAYLIST::CRepresentation* rep,
+                          PLAYLIST::CRepresentation* previousRep);
+
   // FindDiscSequence on a test file, for the first representation of the first adaptation set
   std::optional<uint32_t> FindDiscSequenceInFile(std::string file, uint64_t firstSegNumber);
 

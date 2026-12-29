@@ -70,7 +70,8 @@ public:
 
   virtual void OnRequestSegments(PLAYLIST::CPeriod* period,
                                  PLAYLIST::CAdaptationSet* adp,
-                                 PLAYLIST::CRepresentation* rep) override;
+                                 PLAYLIST::CRepresentation* rep,
+                                 PLAYLIST::CRepresentation* previousRep) override;
 
   virtual void OnPeriodChange() override;
 

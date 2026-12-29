@@ -859,6 +859,48 @@ TEST_F(HLSTreeTest, LiveStreamChangeInfersSequenceFromPreviousRepresentation)
   EXPECT_EQ(segment->m_number, 102);
 }
 
+TEST_F(HLSTreeTest, LiveRequestSegmentsInfersSequenceFromPreviousRepresentation)
+{
+  ASSERT_TRUE(OpenTestFileMaster("hls/1a2v_master.m3u8", "https://foo.bar/master.m3u8"));
+  PLAYLIST::CPeriod* initialPeriod = tree->m_periods[0].get();
+  size_t videoAdpPos = std::string::npos;
+  for (size_t i = 0; i < initialPeriod->GetAdaptationSets().size(); ++i)
+  {
+    if (initialPeriod->GetAdaptationSets()[i]->GetStreamType() == PLAYLIST::StreamType::VIDEO)
+      videoAdpPos = i;
+  }
+  ASSERT_NE(videoAdpPos, std::string::npos);
+  PLAYLIST::CAdaptationSet* videoAdp = initialPeriod->GetAdaptationSets()[videoAdpPos].get();
+  ASSERT_EQ(videoAdp->GetRepresentations().size(), 2);
+
+  PLAYLIST::CRepresentation* initialRep = videoAdp->GetRepresentations()[0].get();
+  initialRep->SetIsEnabled(true);
+  ASSERT_TRUE(OpenTestFileVariant("hls/live_ads/period_sequences_1.m3u8",
+                                  initialRep->GetSourceUrl(), initialPeriod, videoAdp, initialRep));
+  ASSERT_EQ(tree->m_periods.size(), 3);
+  PLAYLIST::CPeriod* currentPeriod = tree->m_periods.back().get();
+  ASSERT_EQ(currentPeriod->GetSequence(), 2);
+
+  PLAYLIST::CAdaptationSet* currentAdp =
+      currentPeriod->GetAdaptationSets()[videoAdpPos].get();
+  PLAYLIST::CRepresentation* previousRep = currentAdp->GetRepresentations()[0].get();
+  PLAYLIST::CRepresentation* currentRep = currentAdp->GetRepresentations()[1].get();
+  ASSERT_FALSE(previousRep->Timeline().IsEmpty());
+  ASSERT_TRUE(currentRep->Timeline().IsEmpty());
+
+  tree->m_currentPeriod = currentPeriod;
+  static_cast<HLSTestTree*>(tree)->RunRequestSegments(
+      "hls/live_ads/period_sequences_video_2.m3u8", currentPeriod, currentAdp, currentRep,
+      previousRep);
+
+  ASSERT_EQ(tree->m_periods.size(), 1);
+  EXPECT_EQ(tree->m_periods[0].get(), currentPeriod);
+  EXPECT_EQ(currentPeriod->GetSequence(), 2);
+  const PLAYLIST::CSegment* segment = currentRep->Timeline().GetFront();
+  ASSERT_NE(segment, nullptr);
+  EXPECT_EQ(segment->m_number, 102);
+}
+
 TEST_F(HLSTreeTest, LiveUnresolvedInitialRepresentationPreservesPeriodSequence)
 {
   ASSERT_TRUE(OpenTestFileMaster("hls/live_ads/master.m3u8", "https://foo.bar/master.m3u8"));

@@ -137,10 +137,12 @@ public:
    * \param period Current period
    * \param adpSet Current adaptation set
    * \param repr The representation where update the timeline
+   * \param previousRep The previous representation, if the current one was just switched
    */
   virtual void OnRequestSegments(PLAYLIST::CPeriod* period,
                                  PLAYLIST::CAdaptationSet* adp,
-                                 PLAYLIST::CRepresentation* rep)
+                                 PLAYLIST::CRepresentation* rep,
+                                 PLAYLIST::CRepresentation* previousRep = nullptr)
   {
   }
 
