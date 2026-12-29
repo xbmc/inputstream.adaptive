@@ -1542,7 +1542,8 @@ bool adaptive::CDashTree::DownloadManifestUpd(const std::string& url,
 
 void adaptive::CDashTree::OnRequestSegments(PLAYLIST::CPeriod* period,
                                             PLAYLIST::CAdaptationSet* adp,
-                                            PLAYLIST::CRepresentation* rep)
+                                            PLAYLIST::CRepresentation* rep,
+                                            PLAYLIST::CRepresentation*)
 {
   if (adp->GetStreamType() == StreamType::VIDEO || adp->GetStreamType() == StreamType::AUDIO)
   {

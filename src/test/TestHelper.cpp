@@ -10,6 +10,7 @@
 
 #include "../utils/CurlUtils.h"
 
+#include <gtest/gtest.h>
 #include <pugixml.hpp>
 
 std::string testHelper::testFile;
@@ -198,6 +199,45 @@ int64_t DASHTestTree::ResolveUTCTiming(pugi::xml_node node)
 HLSTestTree::HLSTestTree() : CHLSTree() 
 {
   m_decrypter = std::make_unique<AESDecrypterTest>(std::string());
+}
+
+void HLSTestTree::RunManifestUpdate(std::string manifestUpdFile)
+{
+  testHelper::testFile = manifestUpdFile;
+  OnUpdateSegments();
+}
+
+void HLSTestTree::RunStreamChange(std::string manifestFile,
+                                  PLAYLIST::CPeriod* period,
+                                  PLAYLIST::CAdaptationSet* adp,
+                                  PLAYLIST::CRepresentation* previousRep,
+                                  PLAYLIST::CRepresentation* currentRep)
+{
+  testHelper::testFile = manifestFile;
+  OnStreamChange(period, adp, previousRep, currentRep);
+}
+
+void HLSTestTree::RunRequestSegments(std::string manifestFile,
+                                     PLAYLIST::CPeriod* period,
+                                     PLAYLIST::CAdaptationSet* adp,
+                                     PLAYLIST::CRepresentation* rep,
+                                     PLAYLIST::CRepresentation* previousRep)
+{
+  testHelper::testFile = manifestFile;
+  OnRequestSegments(period, adp, rep, previousRep);
+}
+
+std::optional<uint32_t> HLSTestTree::FindDiscSequenceInFile(std::string file,
+                                                            uint64_t firstSegNumber)
+{
+  std::string data;
+  if (!testHelper::LoadFile(file, data))
+  {
+    ADD_FAILURE() << "Failed to load manifest fixture: " << file;
+    return std::nullopt;
+  }
+  std::stringstream streamData{data};
+  return FindDiscSequence(streamData, "", firstSegNumber, 0, 0);
 }
 
 bool HLSTestTree::DownloadKey(const std::string& url,

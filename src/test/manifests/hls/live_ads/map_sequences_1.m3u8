@@ -1,0 +1,15 @@
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-MAP:URI="https://foo.bar/init0.mp4"
+#EXTINF:2.000,
+https://foo.bar/s100.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-MAP:URI="https://foo.bar/init1.mp4"
+#EXTINF:2.000,
+https://foo.bar/s101.m4s
+#EXT-X-DISCONTINUITY
+#EXT-X-MAP:URI="https://foo.bar/init2.mp4"
+#EXTINF:2.000,
+https://foo.bar/s102.m4s

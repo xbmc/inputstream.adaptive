@@ -144,6 +144,24 @@ public:
 
   virtual HLSTestTree* Clone() const override { return new HLSTestTree{*this}; }
 
+  // Simulate a live manifest update of the enabled representations of the current period
+  void RunManifestUpdate(std::string manifestUpdFile);
+
+  void RunStreamChange(std::string manifestFile,
+                       PLAYLIST::CPeriod* period,
+                       PLAYLIST::CAdaptationSet* adp,
+                       PLAYLIST::CRepresentation* previousRep,
+                       PLAYLIST::CRepresentation* currentRep);
+
+  void RunRequestSegments(std::string manifestFile,
+                          PLAYLIST::CPeriod* period,
+                          PLAYLIST::CAdaptationSet* adp,
+                          PLAYLIST::CRepresentation* rep,
+                          PLAYLIST::CRepresentation* previousRep);
+
+  // FindDiscSequence on a test file, for the first representation of the first adaptation set
+  std::optional<uint32_t> FindDiscSequenceInFile(std::string file, uint64_t firstSegNumber);
+
 private:
   bool DownloadKey(const std::string& url,
                    const std::map<std::string, std::string>& reqHeaders,

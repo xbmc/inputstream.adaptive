@@ -70,7 +70,8 @@ public:
 
   virtual void OnRequestSegments(PLAYLIST::CPeriod* period,
                                  PLAYLIST::CAdaptationSet* adp,
-                                 PLAYLIST::CRepresentation* rep) override;
+                                 PLAYLIST::CRepresentation* rep,
+                                 PLAYLIST::CRepresentation* previousRep) override;
 
   virtual void OnPeriodChange() override;
 
@@ -160,16 +161,53 @@ protected:
    */
   void FixDiscSequence(std::stringstream& streamData, uint32_t& discSeqNumber);
 
+  /*!
+   * \brief Find the discontinuity sequence number of a live playlist update without
+   *        EXT-X-DISCONTINUITY-SEQUENCE tag (e.g. Twitch). Without the tag, discontinuities
+   *        are counted from the first segment in the playlist, so the count changes when
+   *        a discontinuity leaves the playlist window.
+   *        The value is the sequence of the period that already contains the first segment
+   *        of the update: same media sequence number and, when EXT-X-PROGRAM-DATE-TIME is
+   *        available, same start time. If all segments are newer than the known ones
+   *        (updates missed), the sequence of the period with the newest known segment.
+   * \param streamData The manifest data, positioned after the current line
+   * \param currentLine The current line, the first one of the media segments
+   * \param firstSegNumber The media sequence number of the first segment in the update
+   * \param adpSetPos The adaptation set position
+   * \param reprPos The representation position
+   * \return The discontinuity sequence number, or nullopt if it cannot be determined
+   */
+  std::optional<uint32_t> FindDiscSequence(std::stringstream& streamData,
+                                           const std::string& currentLine,
+                                           uint64_t firstSegNumber,
+                                           size_t adpSetPos,
+                                           size_t reprPos);
+
+  /*!
+   * \brief Set the discontinuity sequence number of the update: delete the periods
+   *        of older discontinuities, the period in use or being switched to is cleared
+   *        instead (its segments are deleted to force switching to the next period).
+   * \param discontSeq The discontinuity sequence number
+   * \param adpSetPos The adaptation set position
+   * \param reprPos The representation position
+   * \return The period of the discontinuity sequence number, nullptr if not found
+   */
+  PLAYLIST::CPeriod* ApplyDiscontSequence(uint32_t discontSeq, size_t adpSetPos, size_t reprPos);
+
   bool ProcessChildManifest(PLAYLIST::CPeriod* period,
                             PLAYLIST::CAdaptationSet* adp,
                             PLAYLIST::CRepresentation* rep,
-                            uint64_t currentSegNumber = PLAYLIST::SEGMENT_NO_NUMBER);
+                            uint64_t currentSegNumber = PLAYLIST::SEGMENT_NO_NUMBER,
+                            bool isInitialChild = false,
+                            std::optional<size_t> inferenceReprPos = std::nullopt);
 
   ParseStatus ParseChildManifest(const std::string& data,
                                  std::string_view sourceUrl,
                                  PLAYLIST::CPeriod* period,
                                  PLAYLIST::CAdaptationSet* adp,
-                                 PLAYLIST::CRepresentation* rep);
+                                 PLAYLIST::CRepresentation* rep,
+                                 bool isInitialChild,
+                                 std::optional<size_t> inferenceReprPos);
 
   void PrepareSegments(PLAYLIST::CPeriod* period,
                        PLAYLIST::CAdaptationSet* adp,
