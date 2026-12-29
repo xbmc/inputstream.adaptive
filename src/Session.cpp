@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <mutex>
 #include <optional>
 
 using namespace adaptive;
@@ -1090,9 +1091,12 @@ void SESSION::CSession::OnDemuxRead()
   if (m_adaptiveTree->IsChangingPeriod() && m_adaptiveTree->IsChangingPeriodDone())
   {
     {
-      // Manifest updates read m_nextPeriod to keep that period
-      std::lock_guard<adaptive::AdaptiveTree::TreeUpdateThread> lckUpdTree(
-          m_adaptiveTree->GetTreeUpdMutex());
+      // Do not block sample delivery while a manifest update is in progress.
+      std::unique_lock<adaptive::AdaptiveTree::TreeUpdateThread> lckUpdTree(
+          m_adaptiveTree->GetTreeUpdMutex(), std::try_to_lock);
+      if (!lckUpdTree.owns_lock())
+        return;
+
       m_adaptiveTree->m_nextPeriod = nullptr;
     }
 
