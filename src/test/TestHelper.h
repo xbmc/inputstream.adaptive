@@ -147,6 +147,12 @@ public:
   // Simulate a live manifest update of the enabled representations of the current period
   void RunManifestUpdate(std::string manifestUpdFile);
 
+  void RunStreamChange(std::string manifestFile,
+                       PLAYLIST::CPeriod* period,
+                       PLAYLIST::CAdaptationSet* adp,
+                       PLAYLIST::CRepresentation* previousRep,
+                       PLAYLIST::CRepresentation* currentRep);
+
   // FindDiscSequence on a test file, for the first representation of the first adaptation set
   std::optional<uint32_t> FindDiscSequenceInFile(std::string file, uint64_t firstSegNumber);
 

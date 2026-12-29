@@ -203,7 +203,7 @@ bool adaptive::CHLSTree::PrepareRepresentation(PLAYLIST::CPeriod* period,
   if (!m_isLive && !rep->Timeline().IsEmpty())
     return true;
 
-  if (!ProcessChildManifest(period, adp, rep))
+  if (!ProcessChildManifest(period, adp, rep, PLAYLIST::SEGMENT_NO_NUMBER, true))
     return false;
 
   StartUpdateThread();
@@ -439,7 +439,7 @@ std::optional<uint32_t> adaptive::CHLSTree::FindDiscSequence(std::stringstream& 
 
   // Look ahead up to the first segment: the parser counts an EXT-X-DISCONTINUITY
   // before it, and its EXT-X-PROGRAM-DATE-TIME is used to check the found segment
-  bool isLeadingDiscont{false};
+  size_t leadingDiscontCount{0};
   uint64_t programDateTime{NO_VALUE};
   const std::streampos streamInitPos = streamData.tellg();
   std::string line = currentLine;
@@ -448,10 +448,10 @@ std::optional<uint32_t> adaptive::CHLSTree::FindDiscSequence(std::stringstream& 
     std::string tagName;
     std::string tagValue;
     ParseTagNameValue(line, tagName, tagValue);
-    if (tagName == "#EXTINF")
+    if (!line.empty() && line[0] != '#') // Segment url
       break;
     if (tagName == "#EXT-X-DISCONTINUITY")
-      isLeadingDiscont = true;
+      ++leadingDiscontCount;
     else if (tagName == "#EXT-X-PROGRAM-DATE-TIME")
       programDateTime = static_cast<uint64_t>(XML::ParseDate(tagValue.c_str(), 0) * 1000);
   } while (STRING::GetLine(streamData, line));
@@ -503,12 +503,11 @@ std::optional<uint32_t> adaptive::CHLSTree::FindDiscSequence(std::stringstream& 
     }
 
     uint32_t discSeq = period->GetSequence();
-    if (isLeadingDiscont)
+    if (leadingDiscontCount > discSeq)
     {
-      if (discSeq == 0)
-        return std::nullopt;
-      --discSeq;
+      return std::nullopt;
     }
+    discSeq -= static_cast<uint32_t>(leadingDiscontCount);
     return discSeq;
   }
 
@@ -570,7 +569,9 @@ PLAYLIST::CPeriod* adaptive::CHLSTree::ApplyDiscontSequence(uint32_t discontSeq,
 bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
                                               PLAYLIST::CAdaptationSet* adp,
                                               PLAYLIST::CRepresentation* rep,
-                                              uint64_t currentSegNumber /* = PLAYLIST::SEGMENT_NO_NUMBER */)
+                                              uint64_t currentSegNumber /* = PLAYLIST::SEGMENT_NO_NUMBER */,
+                                              bool isInitialChild /* = false */,
+                                              std::optional<size_t> inferenceReprPos)
 {
   ParseStatus status = ParseStatus::INVALID;
   size_t maxInvalidStatus = 3;
@@ -582,7 +583,8 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
     if (!DownloadChildManifest(adp, rep, resp))
       return false;
 
-    status = ParseChildManifest(resp.data, URL::GetUrlPath(resp.effectiveUrl), period, adp, rep);
+    status = ParseChildManifest(resp.data, URL::GetUrlPath(resp.effectiveUrl), period, adp, rep,
+                                isInitialChild, inferenceReprPos);
 
     if (status == ParseStatus::SUCCESS)
     {
@@ -612,7 +614,9 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
     std::string_view sourceUrl,
     PLAYLIST::CPeriod* period,
     PLAYLIST::CAdaptationSet* adp,
-    PLAYLIST::CRepresentation* rep)
+    PLAYLIST::CRepresentation* rep,
+    bool isInitialChild,
+    std::optional<size_t> inferenceReprPos)
 {
   const auto& manifestCfg = CSrvBroker::GetKodiProps().GetManifestConfig();
   size_t adpSetPos = GetPtrPosition(period->GetAdaptationSets(), adp);
@@ -637,17 +641,23 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
   uint64_t currentSegDurMs{0};
 
   uint64_t mediaSequenceNbr{0};
+  uint64_t skippedUrlCount{0};
 
   CSegContainer newSegments;
   std::optional<CSegment> newSegment = CSegment();
+  std::optional<CSegment> pendingInitSegment;
 
   // Encryptions used between segments
   std::unordered_map<std::string_view, DRM::DRMInfo> drmInfos; // Key System - DRM info
   std::optional<CAesKeyInfo> aesKey;
 
   uint32_t discontCount{0};
+  std::optional<uint32_t> parsedDiscontSeq;
+  std::optional<uint32_t> unresolvedDiscontBase;
+  bool unresolvedDiscontSeq{false};
 
   bool isExtM3Uformat{false};
+  const bool hasDiscontSeqTag = STRING::Contains(data, "#EXT-X-DISCONTINUITY-SEQUENCE:");
 
   // Skip all segments until an EXT-X-DISCONTINUITY is found, probably a malformed manifest update
   // WARNING: when this is true, the "period" variable is nullptr!
@@ -656,16 +666,63 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
   // Live playlists without EXT-X-DISCONTINUITY-SEQUENCE tag but with discontinuities (e.g. Twitch),
   // or with more known periods (discontinuities have left the playlist window): the discontinuity
   // sequence number must be determined from the periods already known
-  bool isDiscSeqToFind = m_isLive && !STRING::Contains(data, "#EXT-X-DISCONTINUITY-SEQUENCE:") &&
-                         !STRING::Contains(data, "#EXT-X-ENDLIST") &&
-                         (STRING::Contains(data, "#EXT-X-DISCONTINUITY") || m_periods.size() > 1);
+  bool isDiscSeqToFind =
+      m_isLive && !hasDiscontSeqTag && !STRING::Contains(data, "#EXT-X-ENDLIST") &&
+      (STRING::Contains(data, "#EXT-X-DISCONTINUITY") || m_periods.size() > 1);
 
   bool hasSegments{false}; // At least one segment has been parsed
   // Period created by the last EXT-X-DISCONTINUITY of this update, nullptr if it already existed
   CPeriod* newDiscontPeriod{nullptr};
+  auto removeNewDiscontPeriod = [&]()
+  {
+    if (!newDiscontPeriod)
+      return;
+
+    auto itPeriod = std::find_if(m_periods.begin(), m_periods.end(),
+                                 [&](const auto& p) { return p.get() == newDiscontPeriod; });
+    if (itPeriod != m_periods.end())
+    {
+      if (newDiscontPeriod->GetIndex() == m_periodIndex - 1)
+        --m_periodIndex;
+      m_periods.erase(itPeriod);
+    }
+  };
+  auto applyPendingInitSegment = [&](CRepresentation* targetRep)
+  {
+    if (!pendingInitSegment.has_value())
+      return;
+
+    targetRep->SetInitSegment(*pendingInitSegment);
+    targetRep->SetContainerType(ContainerType::MP4);
+    pendingInitSegment.reset();
+  };
 
   // Parse child playlist
   std::stringstream streamData{data};
+
+  for (std::string line; STRING::GetLine(streamData, line);)
+  {
+    if (STRING::StartsWith(line, "#EXTM3U"))
+      break;
+  }
+  for (std::string line; STRING::GetLine(streamData, line);)
+  {
+    std::string tagName;
+    std::string tagValue;
+    ParseTagNameValue(line, tagName, tagValue);
+    if (tagName == "#EXT-X-MEDIA-SEQUENCE")
+    {
+      mediaSequenceNbr = STRING::ToUint64(tagValue);
+
+      if (manifestCfg.hlsFixMediaSequence && hasProgramDateTime)
+        FixMediaSequence(streamData, mediaSequenceNbr, adpSetPos, reprPos);
+
+      currentSegNumber = mediaSequenceNbr;
+      break;
+    }
+  }
+  streamData.clear();
+  streamData.seekg(0, std::ios::beg);
 
   for (std::string line; STRING::GetLine(streamData, line);)
   {
@@ -689,18 +746,22 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
     if (isDiscSeqToFind &&
         (tagName == "#EXTINF" || tagName == "#EXT-X-DISCONTINUITY" ||
          tagName == "#EXT-X-PROGRAM-DATE-TIME" || tagName == "#EXT-X-KEY" ||
-         tagName == "#EXT-X-MAP" || tagName == "#EXT-X-BYTERANGE"))
+         tagName == "#EXT-X-MAP" || tagName == "#EXT-X-BYTERANGE" ||
+         tagName == "#EXT-X-MEDIA-SEQUENCE"))
     {
       isDiscSeqToFind = false;
       const std::optional<uint32_t> discontSeq =
-          FindDiscSequence(streamData, line, mediaSequenceNbr, adpSetPos, reprPos);
+          FindDiscSequence(streamData, line, mediaSequenceNbr, adpSetPos,
+                           inferenceReprPos.value_or(reprPos));
       if (discontSeq.has_value())
       {
+        parsedDiscontSeq = *discontSeq;
         period = ApplyDiscontSequence(*discontSeq, adpSetPos, reprPos);
         if (period)
         {
           adp = period->GetAdaptationSets()[adpSetPos].get();
           rep = adp->GetRepresentations()[reprPos].get();
+          rep->SetBaseUrl(sourceUrl);
         }
         else
         {
@@ -708,6 +769,11 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
                     *discontSeq);
           isSkipUntilDiscont = true;
         }
+      }
+      else if (!isInitialChild || m_discontSeq.has_value())
+      {
+        unresolvedDiscontSeq = true;
+        isSkipUntilDiscont = true;
       }
     }
 
@@ -717,7 +783,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
       // NOTE: Multiple EXT-X-KEYs can be parsed sequentially
       ProcessEncryption(rep->GetBaseUrl(), attribs, aesKey, drmInfos);
     }
-    else if (tagName == "#EXT-X-MAP" && !isSkipUntilDiscont)
+    else if (tagName == "#EXT-X-MAP")
     {
       auto attribs = ParseTagAttributes(tagValue);
       CSegment segInit;
@@ -736,18 +802,16 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
         segInit.url = attribs["URI"];
         segInit.startPTS_ = NO_PTS_VALUE;
         segInit.AESKeyInfo() = aesKey;
-        rep->SetInitSegment(segInit);
-        rep->SetContainerType(ContainerType::MP4);
+        // A later explicit sequence tag can select another representation.
+        if (isSkipUntilDiscont || (hasDiscontSeqTag && !parsedDiscontSeq.has_value()))
+          pendingInitSegment = segInit;
+        else
+        {
+          rep->SetInitSegment(segInit);
+          rep->SetContainerType(ContainerType::MP4);
+          pendingInitSegment.reset();
+        }
       }
-    }
-    else if (tagName == "#EXT-X-MEDIA-SEQUENCE")
-    {
-      mediaSequenceNbr = STRING::ToUint64(tagValue);
-
-      if (manifestCfg.hlsFixMediaSequence && hasProgramDateTime)
-        FixMediaSequence(streamData, mediaSequenceNbr, adpSetPos, reprPos);
-
-      currentSegNumber = mediaSequenceNbr;
     }
     else if (tagName == "#EXT-X-PLAYLIST-TYPE")
     {
@@ -774,7 +838,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
     {
       currentSegDurMs = static_cast<uint64_t>(STRING::ToFloat(tagValue) * 1000);
     }
-    else if (tagName == "#EXT-X-BYTERANGE" && newSegment.has_value())
+    else if (tagName == "#EXT-X-BYTERANGE" && newSegment.has_value() && !isSkipUntilDiscont)
     {
       ParseRangeValues(tagValue, newSegment->range_end_, newSegment->range_begin_);
 
@@ -788,8 +852,16 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
 
       newSegment->range_end_ += newSegment->range_begin_ - 1;
     }
-    else if (!line.empty() && line[0] != '#' && !isSkipUntilDiscont) // Segment url
+    else if (!line.empty() && line[0] != '#') // Segment url
     {
+      if (isSkipUntilDiscont)
+      {
+        ++skippedUrlCount;
+        ++currentSegNumber;
+        newSegment = CSegment();
+        continue;
+      }
+
       if (rep->GetContainerType() == ContainerType::NOTYPE)
       {
         // Try find the container type on the representation according to the file extension
@@ -882,7 +954,8 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
       if (manifestCfg.hlsFixDiscontSequence && hasProgramDateTime)
         FixDiscSequence(streamData, discontSeq);
 
-      if (!m_discontSeq.has_value()) // This to avoid replace the value on manifest updates
+      parsedDiscontSeq = discontSeq;
+      if (isInitialChild && !m_discontSeq.has_value())
         period->SetSequence(discontSeq);
 
       // Delete periods linked to old discontinuities
@@ -891,6 +964,8 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
       {
         adp = period->GetAdaptationSets()[adpSetPos].get();
         rep = adp->GetRepresentations()[reprPos].get();
+        rep->SetBaseUrl(sourceUrl);
+        applyPendingInitSegment(rep);
       }
       else
       {
@@ -901,6 +976,11 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
     }
     else if (tagName == "#EXT-X-DISCONTINUITY")
     {
+      if (unresolvedDiscontSeq)
+      {
+        continue;
+      }
+
       if (!newSegments.IsEmpty() && !isSkipUntilDiscont)
       {
         // Set the DRM info
@@ -909,7 +989,10 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
           rep->AddDrmInfo(info.second);
         }
 
-        period->SetSequence(m_discontSeq.value_or(0) + discontCount);
+        if (parsedDiscontSeq.has_value())
+          period->SetSequence(*parsedDiscontSeq + discontCount);
+        else if (isInitialChild)
+          period->SetSequence(m_discontSeq.value_or(0) + discontCount);
 
         if (adp->GetStreamType() != StreamType::SUBTITLE)
         {
@@ -932,6 +1015,11 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
       isSkipUntilDiscont = false;
       ++discontCount;
 
+      if (skippedUrlCount > 0)
+      {
+        mediaSequenceNbr += skippedUrlCount;
+        skippedUrlCount = 0;
+      }
       currentSegNumber = mediaSequenceNbr;
 
       // When the segments were skipped (period of discontinuity not found) "period" is nullptr,
@@ -941,7 +1029,19 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
           period ? rep
                  : srcPeriod->GetAdaptationSets()[adpSetPos]->GetRepresentations()[reprPos].get();
 
-      CPeriod* newPeriod = FindDiscontinuityPeriod(m_discontSeq.value_or(0) + discontCount);
+      uint32_t newPeriodSeq;
+      if (parsedDiscontSeq.has_value())
+        newPeriodSeq = *parsedDiscontSeq + discontCount;
+      else if (isInitialChild)
+        newPeriodSeq = m_discontSeq.value_or(0) + discontCount;
+      else
+      {
+        if (!unresolvedDiscontBase.has_value())
+          unresolvedDiscontBase = srcPeriod->GetSequence();
+        newPeriodSeq = *unresolvedDiscontBase + discontCount;
+      }
+
+      CPeriod* newPeriod = FindDiscontinuityPeriod(newPeriodSeq);
       newDiscontPeriod = nullptr;
 
       if (!newPeriod) // Create new period
@@ -954,6 +1054,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
         newPeriod->SetIndex(m_periodIndex++);
         newDiscontPeriod = newPeriod;
         m_periods.push_back(std::move(newPeriodPtr));
+        newPeriod->SetSequence(newPeriodSeq);
       }
 
       newPeriod->SetStart(0);
@@ -961,8 +1062,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
       CAdaptationSet* newAdpSet = newPeriod->GetAdaptationSets()[adpSetPos].get();
       CRepresentation* newRep = newAdpSet->GetRepresentations()[reprPos].get();
 
-      // Copy the base url from previous period/representation
-      newRep->SetBaseUrl(srcRep->GetBaseUrl());
+      newRep->SetBaseUrl(sourceUrl);
 
       // Copy init segment from previous period/representation
       // it must persist until overrided by a new EXT-X-MAP tag
@@ -971,6 +1071,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
         newRep->SetInitSegment(*srcRep->GetInitSegment());
         newRep->SetContainerType(srcRep->GetContainerType());
       }
+      applyPendingInitSegment(newRep);
 
       // Set the new period as current
       period = newPeriod;
@@ -1014,19 +1115,9 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
     // It is created again by the next update that contains its segments.
     // "period", "adp" and "rep" refer to that period, do not use them after removing it.
     if (newDiscontPeriod)
-    {
-      auto itPeriod = std::find_if(m_periods.begin(), m_periods.end(),
-                                   [&](const auto& p) { return p.get() == newDiscontPeriod; });
-      if (itPeriod != m_periods.end())
-      {
-        LOG::Log(LOGDEBUG, "Discontinuity without segments at the end of the playlist, "
-                           "period not added yet");
-        // The period has never been used, if it got the last index it can be given again
-        if (newDiscontPeriod->GetIndex() == m_periodIndex - 1)
-          --m_periodIndex;
-        m_periods.erase(itPeriod);
-      }
-    }
+      LOG::Log(LOGDEBUG, "Discontinuity without segments at the end of the playlist, "
+                         "period not added yet");
+    removeNewDiscontPeriod();
 
     uint64_t totalTimeMs{0};
     for (auto& p : m_periods)
@@ -1041,6 +1132,14 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
   if (newSegments.IsEmpty() || isSkipUntilDiscont)
   {
     LOG::LogF(LOGERROR, "No segments in the manifest.");
+    removeNewDiscontPeriod();
+
+    uint64_t totalTimeMs{0};
+    for (const auto& p : m_periods)
+    {
+      totalTimeMs += p->GetTlDuration() * 1000 / p->GetTimescale();
+    }
+    m_totalTime = totalTimeMs;
 
     // Faulty live services can send manifest updates with EXT-X-ENDLIST
     // and without segments despite the live stream is not ended
@@ -1060,7 +1159,10 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
   rep->Timeline().Swap(newSegments);
   rep->SetStartNumber(mediaSequenceNbr);
 
-  period->SetSequence(m_discontSeq.value_or(0) + discontCount);
+  if (parsedDiscontSeq.has_value())
+    period->SetSequence(*parsedDiscontSeq + discontCount);
+  else if (isInitialChild)
+    period->SetSequence(m_discontSeq.value_or(0) + discontCount);
 
   if (adp->GetStreamType() != StreamType::SUBTITLE)
   {
@@ -1189,7 +1291,15 @@ void adaptive::CHLSTree::OnStreamChange(PLAYLIST::CPeriod* period,
 
   const uint64_t currentSegNumber = previousRep->GetCurrentSegNumber();
 
-  ProcessChildManifest(period, adp, currentRep, currentSegNumber);
+  std::optional<size_t> inferenceReprPos;
+  if (currentRep->Timeline().IsEmpty())
+  {
+    const size_t previousReprPos = GetPtrPosition(adp->GetRepresentations(), previousRep);
+    if (previousReprPos != std::string::npos)
+      inferenceReprPos = previousReprPos;
+  }
+
+  ProcessChildManifest(period, adp, currentRep, currentSegNumber, false, inferenceReprPos);
 }
 
 void adaptive::CHLSTree::OnAlignSegment(PLAYLIST::CPeriod* period,

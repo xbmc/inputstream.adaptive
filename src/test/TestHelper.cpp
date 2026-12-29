@@ -206,6 +206,16 @@ void HLSTestTree::RunManifestUpdate(std::string manifestUpdFile)
   OnUpdateSegments();
 }
 
+void HLSTestTree::RunStreamChange(std::string manifestFile,
+                                  PLAYLIST::CPeriod* period,
+                                  PLAYLIST::CAdaptationSet* adp,
+                                  PLAYLIST::CRepresentation* previousRep,
+                                  PLAYLIST::CRepresentation* currentRep)
+{
+  testHelper::testFile = manifestFile;
+  OnStreamChange(period, adp, previousRep, currentRep);
+}
+
 std::optional<uint32_t> HLSTestTree::FindDiscSequenceInFile(std::string file,
                                                             uint64_t firstSegNumber)
 {

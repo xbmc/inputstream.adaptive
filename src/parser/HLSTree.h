@@ -196,13 +196,17 @@ protected:
   bool ProcessChildManifest(PLAYLIST::CPeriod* period,
                             PLAYLIST::CAdaptationSet* adp,
                             PLAYLIST::CRepresentation* rep,
-                            uint64_t currentSegNumber = PLAYLIST::SEGMENT_NO_NUMBER);
+                            uint64_t currentSegNumber = PLAYLIST::SEGMENT_NO_NUMBER,
+                            bool isInitialChild = false,
+                            std::optional<size_t> inferenceReprPos = std::nullopt);
 
   ParseStatus ParseChildManifest(const std::string& data,
                                  std::string_view sourceUrl,
                                  PLAYLIST::CPeriod* period,
                                  PLAYLIST::CAdaptationSet* adp,
-                                 PLAYLIST::CRepresentation* rep);
+                                 PLAYLIST::CRepresentation* rep,
+                                 bool isInitialChild,
+                                 std::optional<size_t> inferenceReprPos);
 
   void PrepareSegments(PLAYLIST::CPeriod* period,
                        PLAYLIST::CAdaptationSet* adp,

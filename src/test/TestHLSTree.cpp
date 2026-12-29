@@ -629,6 +629,7 @@ TEST_F(HLSTreeTest, LiveDiscontinuitySequenceNotFound)
   ASSERT_EQ(tree->m_periods.size(), 2);
   PLAYLIST::CPeriod* inUse = tree->m_currentPeriod;
 
+  testHelper::effectiveUrl = "https://foo.bar/new/index.m3u8";
   RunManifestUpdate("hls/live_ads/notfound_2.m3u8");
 
   // The skipped EXT-X-MAP must not replace the init segment of the period in use
@@ -641,6 +642,286 @@ TEST_F(HLSTreeTest, LiveDiscontinuitySequenceNotFound)
   EXPECT_EQ(FirstSegUrl(last), "https://foo.bar/s21.m4s");
   ASSERT_TRUE(Repr(last)->GetInitSegment().has_value());
   EXPECT_EQ(Repr(last)->GetInitSegment()->url, "https://foo.bar/init6.mp4");
+  EXPECT_EQ(Repr(last)->GetBaseUrl(), "https://foo.bar/new/");
+}
+
+TEST_F(HLSTreeTest, LiveInferredPeriodUsesRedirectedBaseUrl)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/preroll_3.m3u8", 1));
+  ASSERT_GE(tree->m_periods.size(), 3);
+  PLAYLIST::CPeriod* inferredPeriod = tree->m_periods.back().get();
+  ASSERT_EQ(inferredPeriod->GetSequence(), 2);
+
+  testHelper::effectiveUrl = "https://foo.bar/new/index.m3u8";
+  RunManifestUpdate("hls/live_ads/midroll_2.m3u8");
+
+  EXPECT_EQ(Repr(inferredPeriod)->GetBaseUrl(), "https://foo.bar/new/");
+}
+
+TEST_F(HLSTreeTest, LiveInferredPeriodUsesUpdatedInitSegmentBeforeMediaSequence)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/map_sequences_1.m3u8", 1));
+  ASSERT_EQ(tree->m_periods.size(), 3);
+  PLAYLIST::CPeriod* callerPeriod = tree->m_periods[0].get();
+  PLAYLIST::CPeriod* inferredPeriod = tree->m_periods[2].get();
+  ASSERT_EQ(callerPeriod->GetSequence(), 0);
+  ASSERT_EQ(inferredPeriod->GetSequence(), 2);
+  ASSERT_TRUE(Repr(callerPeriod)->GetInitSegment().has_value());
+  ASSERT_TRUE(Repr(inferredPeriod)->GetInitSegment().has_value());
+  ASSERT_EQ(Repr(inferredPeriod)->GetInitSegment()->url, "https://foo.bar/init2.mp4");
+
+  RunManifestUpdate("hls/live_ads/map_sequences_update.m3u8");
+
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  EXPECT_EQ(tree->m_periods[0].get(), callerPeriod);
+  EXPECT_EQ(tree->m_periods.back().get(), inferredPeriod);
+  ASSERT_TRUE(Repr(callerPeriod)->GetInitSegment().has_value());
+  ASSERT_TRUE(Repr(inferredPeriod)->GetInitSegment().has_value());
+  EXPECT_EQ(Repr(callerPeriod)->GetInitSegment()->url, "https://foo.bar/init0.mp4");
+  EXPECT_EQ(Repr(inferredPeriod)->GetInitSegment()->url, "https://foo.bar/init2_updated.mp4");
+}
+
+TEST_F(HLSTreeTest, LiveExplicitDiscontinuitySequenceAppliesPendingInitSegment)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/map_sequences_1.m3u8", 1));
+  ASSERT_EQ(tree->m_periods.size(), 3);
+  PLAYLIST::CPeriod* callerPeriod = tree->m_periods[0].get();
+  PLAYLIST::CPeriod* selectedPeriod = tree->m_periods[2].get();
+
+  RunManifestUpdate("hls/live_ads/map_sequences_explicit_update.m3u8");
+
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  EXPECT_EQ(tree->m_periods[0].get(), callerPeriod);
+  EXPECT_EQ(tree->m_periods.back().get(), selectedPeriod);
+  ASSERT_TRUE(Repr(callerPeriod)->GetInitSegment().has_value());
+  ASSERT_TRUE(Repr(selectedPeriod)->GetInitSegment().has_value());
+  EXPECT_EQ(Repr(callerPeriod)->GetInitSegment()->url, "https://foo.bar/init0.mp4");
+  EXPECT_EQ(Repr(selectedPeriod)->GetInitSegment()->url, "https://foo.bar/init2_explicit.mp4");
+}
+
+TEST_F(HLSTreeTest, LiveMediaSequenceCorrectionBeforeParsing)
+{
+  m_kodiProps.emplace("inputstream.adaptive.manifest_config",
+                      "{\"hls_fix_mediasequence\":true}");
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/media_sequence_fix_1.m3u8", 1));
+
+  RunManifestUpdate("hls/live_ads/media_sequence_fix_2.m3u8");
+
+  const auto& timeline = Repr(tree->m_periods[0].get())->Timeline();
+  ASSERT_EQ(timeline.GetSize(), 3);
+  EXPECT_EQ(timeline.GetFront()->m_number, 0);
+  EXPECT_EQ(timeline.GetBack()->m_number, 2);
+}
+
+TEST_F(HLSTreeTest, LiveKeyBeforeMediaSequenceInfersDiscontinuitySequence)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/media_sequence_key_1.m3u8", 1));
+  ASSERT_EQ(tree->m_periods.size(), 2);
+
+  RunManifestUpdate("hls/live_ads/media_sequence_key_2.m3u8");
+
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  const auto& timeline = Repr(tree->m_periods.back().get())->Timeline();
+  ASSERT_EQ(timeline.GetSize(), 2);
+  EXPECT_EQ(timeline.GetBack()->url, "https://foo.bar/s102.ts");
+}
+
+TEST_F(HLSTreeTest, LiveLeadingDiscontinuityBeforeMediaSequenceKeepsSequence)
+{
+  const std::string manifest = "hls/live_ads/leading_discontinuity_media_sequence.m3u8";
+  ASSERT_TRUE(OpenLiveAdsVariant(manifest, 1));
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  PLAYLIST::CPeriod* segmentPeriod = tree->m_periods.back().get();
+  ASSERT_EQ(segmentPeriod->GetSequence(), 1);
+  ASSERT_EQ(FirstSegUrl(segmentPeriod), "s0.ts");
+
+  RunManifestUpdate(manifest);
+
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  EXPECT_EQ(tree->m_periods.back().get(), segmentPeriod);
+  EXPECT_EQ(segmentPeriod->GetSequence(), 1);
+  EXPECT_EQ(FirstSegUrl(segmentPeriod), "s0.ts");
+}
+
+TEST_F(HLSTreeTest, LiveRestartTimestampBeforeMediaSequenceIsRejected)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/preroll_1.m3u8", 1));
+  PLAYLIST::CPeriod* segmentPeriod = SwitchToNextPeriod(tree);
+  ASSERT_NE(segmentPeriod, nullptr);
+  const auto& cachedTimeline = Repr(segmentPeriod)->Timeline();
+  ASSERT_EQ(cachedTimeline.GetSize(), 3);
+  const uint64_t cachedStartPts = cachedTimeline.Get(1)->startPTS_;
+
+  RunManifestUpdate("hls/live_ads/restart_before_media_sequence_1.m3u8");
+
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  const auto& updatedTimeline = Repr(segmentPeriod)->Timeline();
+  ASSERT_EQ(updatedTimeline.GetSize(), 3);
+  EXPECT_EQ(updatedTimeline.Get(1)->startPTS_, cachedStartPts);
+  EXPECT_EQ(updatedTimeline.Get(1)->url, "https://foo.bar/ad1.ts");
+}
+
+TEST_F(HLSTreeTest, LiveUnresolvedRepresentationDoesNotReuseInferredSequence)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/period_sequences_1.m3u8", 2));
+  ASSERT_EQ(tree->m_periods.size(), 3);
+  PLAYLIST::CPeriod* currentPeriod = tree->m_periods[0].get();
+  ASSERT_EQ(currentPeriod->GetSequence(), 0);
+  ASSERT_EQ(tree->m_periods[1]->GetSequence(), 1);
+  ASSERT_EQ(tree->m_periods[2]->GetSequence(), 2);
+
+  size_t videoAdpPos = std::string::npos;
+  size_t audioAdpPos = std::string::npos;
+  for (size_t i = 0; i < currentPeriod->GetAdaptationSets().size(); ++i)
+  {
+    const PLAYLIST::StreamType streamType = currentPeriod->GetAdaptationSets()[i]->GetStreamType();
+    if (streamType == PLAYLIST::StreamType::VIDEO)
+      videoAdpPos = i;
+    else if (streamType == PLAYLIST::StreamType::AUDIO)
+      audioAdpPos = i;
+  }
+  ASSERT_NE(videoAdpPos, std::string::npos);
+  ASSERT_NE(audioAdpPos, std::string::npos);
+
+  PLAYLIST::CRepresentation* videoRep = Repr(currentPeriod, videoAdpPos);
+  PLAYLIST::CRepresentation* audioRep = Repr(currentPeriod, audioAdpPos);
+  videoRep->SetIsEnabled(true);
+  audioRep->SetIsEnabled(false);
+
+  RunManifestUpdate("hls/live_ads/period_sequences_video_2.m3u8");
+
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  EXPECT_EQ(tree->m_periods[0].get(), currentPeriod);
+  EXPECT_EQ(tree->m_periods[0]->GetSequence(), 0);
+  EXPECT_EQ(tree->m_periods[1]->GetSequence(), 2);
+  const PLAYLIST::CSegment* videoSegment =
+      Repr(tree->m_periods[1].get(), videoAdpPos)->Timeline().GetFront();
+  ASSERT_NE(videoSegment, nullptr);
+  EXPECT_EQ(videoSegment->m_number, 102);
+
+  videoRep->SetIsEnabled(false);
+  audioRep->SetIsEnabled(true);
+  RunManifestUpdate("hls/live_ads/period_sequences_audio_2.m3u8");
+
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  EXPECT_EQ(tree->m_periods[0].get(), currentPeriod);
+  EXPECT_EQ(tree->m_periods[0]->GetSequence(), 0);
+  EXPECT_EQ(tree->m_periods[1]->GetSequence(), 2);
+  const PLAYLIST::CSegment* currentAudioSegment =
+      Repr(tree->m_periods[0].get(), audioAdpPos)->Timeline().GetFront();
+  const PLAYLIST::CSegment* futureAudioSegment =
+      Repr(tree->m_periods[1].get(), audioAdpPos)->Timeline().GetFront();
+  ASSERT_NE(currentAudioSegment, nullptr);
+  ASSERT_NE(futureAudioSegment, nullptr);
+  EXPECT_EQ(currentAudioSegment->m_number, 100);
+  EXPECT_EQ(futureAudioSegment->m_number, 102);
+}
+
+TEST_F(HLSTreeTest, LiveStreamChangeInfersSequenceFromPreviousRepresentation)
+{
+  ASSERT_TRUE(OpenTestFileMaster("hls/1a2v_master.m3u8", "https://foo.bar/master.m3u8"));
+  PLAYLIST::CPeriod* initialPeriod = tree->m_periods[0].get();
+  size_t videoAdpPos = std::string::npos;
+  for (size_t i = 0; i < initialPeriod->GetAdaptationSets().size(); ++i)
+  {
+    if (initialPeriod->GetAdaptationSets()[i]->GetStreamType() == PLAYLIST::StreamType::VIDEO)
+      videoAdpPos = i;
+  }
+  ASSERT_NE(videoAdpPos, std::string::npos);
+  PLAYLIST::CAdaptationSet* videoAdp = initialPeriod->GetAdaptationSets()[videoAdpPos].get();
+  ASSERT_EQ(videoAdp->GetRepresentations().size(), 2);
+
+  PLAYLIST::CRepresentation* initialRep = videoAdp->GetRepresentations()[0].get();
+  initialRep->SetIsEnabled(true);
+  ASSERT_TRUE(OpenTestFileVariant("hls/live_ads/period_sequences_1.m3u8",
+                                  initialRep->GetSourceUrl(), initialPeriod, videoAdp, initialRep));
+  ASSERT_EQ(tree->m_periods.size(), 3);
+  PLAYLIST::CPeriod* currentPeriod = tree->m_periods.back().get();
+  ASSERT_EQ(currentPeriod->GetSequence(), 2);
+
+  PLAYLIST::CAdaptationSet* currentAdp =
+      currentPeriod->GetAdaptationSets()[videoAdpPos].get();
+  PLAYLIST::CRepresentation* previousRep = currentAdp->GetRepresentations()[0].get();
+  PLAYLIST::CRepresentation* currentRep = currentAdp->GetRepresentations()[1].get();
+  ASSERT_FALSE(previousRep->Timeline().IsEmpty());
+  ASSERT_TRUE(currentRep->Timeline().IsEmpty());
+
+  tree->m_currentPeriod = currentPeriod;
+  static_cast<HLSTestTree*>(tree)->RunStreamChange(
+      "hls/live_ads/period_sequences_video_2.m3u8", currentPeriod, currentAdp, previousRep,
+      currentRep);
+
+  ASSERT_EQ(tree->m_periods.size(), 1);
+  EXPECT_EQ(tree->m_periods[0].get(), currentPeriod);
+  EXPECT_EQ(currentPeriod->GetSequence(), 2);
+  const PLAYLIST::CSegment* segment = currentRep->Timeline().GetFront();
+  ASSERT_NE(segment, nullptr);
+  EXPECT_EQ(segment->m_number, 102);
+}
+
+TEST_F(HLSTreeTest, LiveUnresolvedInitialRepresentationPreservesPeriodSequence)
+{
+  ASSERT_TRUE(OpenTestFileMaster("hls/live_ads/master.m3u8", "https://foo.bar/master.m3u8"));
+  PLAYLIST::CPeriod* period = tree->m_periods[0].get();
+  PLAYLIST::CAdaptationSet* videoAdp{nullptr};
+  PLAYLIST::CAdaptationSet* audioAdp{nullptr};
+  for (const auto& adp : period->GetAdaptationSets())
+  {
+    if (adp->GetStreamType() == PLAYLIST::StreamType::VIDEO)
+      videoAdp = adp.get();
+    else if (adp->GetStreamType() == PLAYLIST::StreamType::AUDIO)
+      audioAdp = adp.get();
+  }
+  ASSERT_NE(videoAdp, nullptr);
+  ASSERT_NE(audioAdp, nullptr);
+
+  PLAYLIST::CRepresentation* videoRep = videoAdp->GetRepresentations()[0].get();
+  videoRep->SetIsEnabled(true);
+  ASSERT_TRUE(OpenTestFileVariant("hls/live_ads/preroll_3.m3u8", videoRep->GetSourceUrl(), period,
+                                  videoAdp, videoRep));
+  RunManifestUpdate("hls/live_ads/midroll_2.m3u8");
+
+  ASSERT_EQ(tree->m_periods.size(), 3);
+  ASSERT_EQ(tree->m_periods[0]->GetSequence(), 0);
+  ASSERT_EQ(tree->m_periods[1]->GetSequence(), 2);
+  ASSERT_EQ(tree->m_periods[2]->GetSequence(), 3);
+
+  PLAYLIST::CRepresentation* audioRep = audioAdp->GetRepresentations()[0].get();
+  EXPECT_FALSE(OpenTestFileVariant("hls/live_ads/restart_1.m3u8", audioRep->GetSourceUrl(),
+                                   tree->m_periods[0].get(), audioAdp, audioRep));
+
+  EXPECT_EQ(tree->m_periods[0]->GetSequence(), 0);
+  size_t sequenceTwoCount{0};
+  for (const auto& currentPeriod : tree->m_periods)
+  {
+    if (currentPeriod->GetSequence() == 2)
+      ++sequenceTwoCount;
+  }
+  EXPECT_EQ(sequenceTwoCount, 1);
+}
+
+TEST_F(HLSTreeTest, LiveUnknownDiscontinuitySequenceWithTrailingDiscontinuity)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/notfound_1.m3u8", 1));
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  uint16_t nextPeriodIndex{1};
+  for (const auto& period : tree->m_periods)
+  {
+    if (period->GetIndex() >= nextPeriodIndex)
+      nextPeriodIndex = period->GetIndex() + 1;
+  }
+
+  RunManifestUpdate("hls/live_ads/notfound_error.m3u8");
+
+  ASSERT_EQ(tree->m_periods.size(), 1);
+  EXPECT_EQ(tree->m_periods.back()->GetSequence(), 0);
+
+  testHelper::effectiveUrl = "https://foo.bar/new/index.m3u8";
+  RunManifestUpdate("hls/live_ads/notfound_2.m3u8");
+
+  ASSERT_EQ(tree->m_periods.size(), 2);
+  EXPECT_EQ(tree->m_periods.back()->GetSequence(), 6);
+  EXPECT_EQ(tree->m_periods.back()->GetIndex(), nextPeriodIndex);
 }
 
 // Live playlist with a server-side inserted ad (pattern of Twitch): the playlist starts with
@@ -771,6 +1052,13 @@ TEST_F(HLSTreeTest, LiveDiscontinuitySequenceFromKnownSegment)
   EXPECT_EQ(testTree->FindDiscSequenceInFile("hls/live_ads/preroll_5.m3u8", 4), 2);
   // Leading discontinuity before the ad: the parser counts it, one less
   EXPECT_EQ(testTree->FindDiscSequenceInFile("hls/live_ads/preroll_4.m3u8", 0), 0);
+  // Two leading discontinuities before the live segment: subtract both from its known period
+  EXPECT_EQ(testTree->FindDiscSequenceInFile("hls/live_ads/two_leading_discontinuities.m3u8", 3),
+            0);
+  // The matched sequence is smaller than the number of leading discontinuities
+  EXPECT_EQ(testTree->FindDiscSequenceInFile(
+                "hls/live_ads/two_leading_discontinuities_underflow.m3u8", 0),
+            std::nullopt);
   // Same numbers, other times (numbering restarted): not determined
   EXPECT_EQ(testTree->FindDiscSequenceInFile("hls/live_ads/restart_1.m3u8", 4), std::nullopt);
 }

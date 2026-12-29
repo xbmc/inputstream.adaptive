@@ -1,0 +1,7 @@
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MAP:URI="https://foo.bar/init2_updated.mp4"
+#EXT-X-MEDIA-SEQUENCE:102
+#EXTINF:2.000,
+https://foo.bar/s102.m4s
