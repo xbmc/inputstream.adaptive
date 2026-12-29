@@ -10,6 +10,7 @@
 
 #include "../utils/CurlUtils.h"
 
+#include <gtest/gtest.h>
 #include <pugixml.hpp>
 
 std::string testHelper::testFile;
@@ -231,7 +232,10 @@ std::optional<uint32_t> HLSTestTree::FindDiscSequenceInFile(std::string file,
 {
   std::string data;
   if (!testHelper::LoadFile(file, data))
+  {
+    ADD_FAILURE() << "Failed to load manifest fixture: " << file;
     return std::nullopt;
+  }
   std::stringstream streamData{data};
   return FindDiscSequence(streamData, "", firstSegNumber, 0, 0);
 }

@@ -490,9 +490,10 @@ std::optional<uint32_t> adaptive::CHLSTree::FindDiscSequence(std::stringstream& 
     const CSegment* seg =
         timeline.Get(static_cast<size_t>(firstSegNumber - timeline.GetFront()->m_number));
     if (programDateTime != NO_VALUE &&
-        (!seg || std::max(seg->startPTS_, programDateTime) -
-                         std::min(seg->startPTS_, programDateTime) >
-                     MAX_TIME_DIFF_MS))
+        (!seg || (seg->startPTSIsProgramDateTime_ &&
+                  std::max(seg->startPTS_, programDateTime) -
+                          std::min(seg->startPTS_, programDateTime) >
+                      MAX_TIME_DIFF_MS)))
     {
       // Same number but another time: the numbering has been restarted
       LOG::Log(LOGDEBUG,
@@ -919,15 +920,19 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
         period->SetStart(programDateTime);
 
       uint64_t startPts{0};
+      const CSegment* lastSeg = newSegments.GetBack();
       if (programDateTime != NO_VALUE && period->GetStart() != NO_VALUE)
       {
         startPts = programDateTime;
+        newSegment->startPTSIsProgramDateTime_ = true;
       }
       else
       {
-        const CSegment* lastSeg = newSegments.GetBack();
         if (lastSeg)
+        {
           startPts = lastSeg->m_endPts;
+          newSegment->startPTSIsProgramDateTime_ = lastSeg->startPTSIsProgramDateTime_;
+        }
       }
 
       newSegment->startPTS_ = startPts;

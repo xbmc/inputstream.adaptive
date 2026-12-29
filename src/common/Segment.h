@@ -42,6 +42,7 @@ public:
 
   uint64_t startPTS_ = NO_PTS_VALUE; // The start PTS, in timescale units
   uint64_t m_endPts = NO_PTS_VALUE; // The end PTS, in timescale units
+  bool startPTSIsProgramDateTime_{false};
 
   uint64_t m_time{0}; // Timestamp
   uint64_t m_number{SEGMENT_NO_NUMBER};

@@ -27,6 +27,8 @@ protected:
     CSrvBroker::GetInstance()->Initialize();
     m_reprChooser = new CTestRepresentationChooserDefault();
     tree = new HLSTestTree();
+    // Tests drive manifest updates manually; prevent the live update thread from racing fixtures.
+    tree->GetTreeUpdMutex().Stop();
   }
 
   void TearDown() override
@@ -711,6 +713,7 @@ TEST_F(HLSTreeTest, LiveMediaSequenceCorrectionBeforeParsing)
   ASSERT_EQ(timeline.GetSize(), 3);
   EXPECT_EQ(timeline.GetFront()->m_number, 0);
   EXPECT_EQ(timeline.GetBack()->m_number, 2);
+  EXPECT_EQ(timeline.GetFront()->url, "https://foo.bar/fix0_updated.ts");
 }
 
 TEST_F(HLSTreeTest, LiveKeyBeforeMediaSequenceInfersDiscontinuitySequence)
@@ -1103,4 +1106,13 @@ TEST_F(HLSTreeTest, LiveDiscontinuitySequenceFromKnownSegment)
             std::nullopt);
   // Same numbers, other times (numbering restarted): not determined
   EXPECT_EQ(testTree->FindDiscSequenceInFile("hls/live_ads/restart_1.m3u8", 4), std::nullopt);
+}
+
+TEST_F(HLSTreeTest, LiveDiscontinuitySequenceIgnoresProgramDateTimeForRelativePts)
+{
+  ASSERT_TRUE(OpenLiveAdsVariant("hls/live_ads/media_sequence_key_1.m3u8", 1));
+  ASSERT_EQ(tree->m_periods.size(), 2);
+
+  auto* testTree = static_cast<HLSTestTree*>(tree);
+  EXPECT_EQ(testTree->FindDiscSequenceInFile("hls/live_ads/restart_1.m3u8", 100), 0);
 }
