@@ -123,6 +123,9 @@ std::string RequestUTCTiming(const std::string& url, CURL::RequestType reqType)
 adaptive::CDashTree::CDashTree(const CDashTree& left) : AdaptiveTree(left)
 {
   m_clockOffset = left.m_clockOffset;
+
+  // Keep the live time origin, a static update may not provide it
+  available_time_ = left.available_time_;
 }
 
 void adaptive::CDashTree::Configure(CHOOSER::IRepresentationChooser* reprChooser,
@@ -269,6 +272,8 @@ void adaptive::CDashTree::ParseTagMPDAttribs(pugi::xml_node nodeMPD)
     m_mediaPresDuration = static_cast<uint64_t>(XML::ParseDuration(mediaPresDuration) * 1000);
 
   m_isLive = XML::GetAttrib(nodeMPD, "type") == "dynamic";
+  if (m_isLive)
+    m_isDynamicToStatic = false;
 
   std::string timeShiftBufferDepthStr;
   if (XML::QueryAttrib(nodeMPD, "timeShiftBufferDepth", timeShiftBufferDepthStr))
@@ -305,13 +310,14 @@ void adaptive::CDashTree::ParseTagPeriod(pugi::xml_node nodePeriod, const std::s
   std::string_view start = XML::GetAttrib(nodePeriod, "start");
   if (!start.empty())
     period->SetStart(static_cast<uint64_t>(XML::ParseDuration(start) * 1000) + available_time_);
-  else if (m_isLive)
+  else if (m_isLive || m_isDynamicToStatic)
   {
     // "start" attribute on first period is mandatory on dynamic manifest type to help mapping periods on updates
     // on subsequent periods it can be determined
     if (m_periods.empty())
     {
-      LOG::LogF(LOGWARNING, "Period ID \"%s\" has no \"start\" attribute, assumed 0.", period->GetId().c_str());
+      if (m_isLive)
+        LOG::LogF(LOGWARNING, "Period ID \"%s\" has no \"start\" attribute, assumed 0.", period->GetId().c_str());
       period->SetStart(available_time_);
     }
     else
@@ -1556,6 +1562,8 @@ void adaptive::CDashTree::OnUpdateSegments()
   lastUpdated_ = std::chrono::system_clock::now();
 
   std::unique_ptr<CDashTree> updateTree{std::move(Clone())};
+  // Reset when parsing a dynamic manifest update
+  updateTree->m_isDynamicToStatic = m_isLive;
 
   // Custom manifest update url parameters
   std::string manifestParams = m_manifestUpdParams;
@@ -1602,7 +1610,10 @@ void adaptive::CDashTree::OnUpdateSegments()
   m_manifestRespHeaders = resp.headers;
   m_locationUrl = updateTree->m_locationUrl;
   m_mediaPresDuration = updateTree->m_mediaPresDuration;
-  //! @todo: Live (dynamic) to VOD (static) untested
+
+  // Live (dynamic) to VOD (static), the live presentation has ended
+  if (updateTree->m_isDynamicToStatic)
+    LOG::Log(LOGINFO, "Manifest update is static, the live presentation has ended");
 
   std::set<uint64_t> updatedPeriodStarts;
 
@@ -1623,6 +1634,23 @@ void adaptive::CDashTree::OnUpdateSegments()
 
     if (itPeriod == m_periods.end()) // Period dont exist
     {
+      if (updateTree->m_isDynamicToStatic)
+      {
+        // A static manifest lists all periods, only one after the known periods can be new
+        const CPeriod* lastPeriod = m_periods.back().get();
+        const uint64_t lastPeriodDur =
+            std::max(lastPeriod->GetTlDuration(), lastPeriod->GetDuration());
+        if (lastPeriodDur == 0 ||
+            updPeriod->GetStart() <
+                lastPeriod->GetStart() + lastPeriodDur * 1000 / lastPeriod->GetTimescale())
+        {
+          LOG::LogF(LOGWARNING,
+                    "Static manifest update - Period not mapped, skipped (id=%s, start=%llu)",
+                    updPeriod->GetId().c_str(), updPeriod->GetStart());
+          continue;
+        }
+      }
+
       LOG::LogF(LOGDEBUG, "Inserting new Period (id=%s, start=%llu)", updPeriod->GetId().c_str(),
                 updPeriod->GetStart());
 
@@ -1667,7 +1695,15 @@ void adaptive::CDashTree::OnUpdateSegments()
           {
             auto repr = (*itRepr).get();
 
-            if (!repr->GetSegmentTemplate()->HasTimeline() || repr->Timeline().IsEmpty())
+            // A static update has the final segments, also where live ones are generated
+            // (no timeline) or not available yet (empty timeline of a future period),
+            // there are none for representations that need SIDX parsing
+            const bool isSkipped =
+                updateTree->m_isDynamicToStatic
+                    ? updRepr->Timeline().IsEmpty() ||
+                          (repr->Timeline().IsEmpty() && repr->current_segment_.has_value())
+                    : !repr->GetSegmentTemplate()->HasTimeline() || repr->Timeline().IsEmpty();
+            if (isSkipped)
             {
               LOG::LogF(LOGDEBUG, "MPD update - No timeline (repr. id \"%s\", period id \"%s\")",
                         repr->GetId().c_str(), period->GetId().c_str());
@@ -1677,6 +1713,14 @@ void adaptive::CDashTree::OnUpdateSegments()
             if (!repr->current_segment_.has_value()) // Representation not used for playback yet
             {
               repr->Timeline().Swap(updRepr->Timeline());
+
+              if (adpSet->GetStreamType() == StreamType::VIDEO ||
+                  adpSet->GetStreamType() == StreamType::AUDIO)
+              {
+                const uint64_t tlDuration = repr->Timeline().GetDuration() *
+                                            period->GetTimescale() / repr->GetTimescale();
+                period->SetTlDuration(tlDuration);
+              }
 
               LOG::LogF(LOGDEBUG, "MPD update - Done (repr. id \"%s\", period id \"%s\")",
                         updRepr->GetId().c_str(), period->GetId().c_str());
@@ -1734,8 +1778,8 @@ void adaptive::CDashTree::OnUpdateSegments()
               if (adpSet->GetStreamType() == StreamType::VIDEO ||
                   adpSet->GetStreamType() == StreamType::AUDIO)
               {
-                const uint64_t tlDuration = updRepr->Timeline().GetDuration() *
-                                            period->GetTimescale() / updRepr->GetTimescale();
+                const uint64_t tlDuration = repr->Timeline().GetDuration() *
+                                            period->GetTimescale() / repr->GetTimescale();
                 period->SetTlDuration(tlDuration);
               }
 
@@ -1767,6 +1811,12 @@ void adaptive::CDashTree::OnUpdateSegments()
         return false;
       });
   m_periods.erase(it, m_periods.end());
+
+  if (updateTree->m_isDynamicToStatic)
+  {
+    m_isLive = false;
+    m_updateInterval = NO_VALUE;
+  }
 
   UpdateTotalTime();
 }
