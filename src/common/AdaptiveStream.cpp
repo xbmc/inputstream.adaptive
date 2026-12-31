@@ -1324,6 +1324,11 @@ bool adaptive::AdaptiveStream::OnSampleRequested()
            !m_tree->IsLastSegment(current_period_, current_rep_, current_rep_->current_segment_)) ||
           m_segBuffers.GetSizeDownloaded() < m_segBuffers.GetSize();
 
+      // A period emptied by a manifest update is outdated and gets no more segments,
+      // stop waiting to signal the EOS that switches the playback to the next period
+      if (current_rep_->Timeline().IsEmpty() && m_tree->m_periods.back().get() != current_period_)
+        m_isWaitingForSegment = false;
+
       if (!m_isWaitingForSegment)
       {
         LOG::LogF(LOGDEBUG, "[AS-%u] End WaitForSegment stream rep. id \"%s\" period id \"%s\"",

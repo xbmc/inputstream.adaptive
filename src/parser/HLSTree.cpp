@@ -510,10 +510,6 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
 
   bool isExtM3Uformat{false};
 
-  // Skip all segments until an EXT-X-DISCONTINUITY is found, probably a malformed manifest update
-  // WARNING: when this is true, the "period" variable is nullptr!
-  bool isSkipUntilDiscont{false};
-
   // Parse child playlist
   std::stringstream streamData{data};
 
@@ -535,7 +531,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
     std::string tagValue;
     ParseTagNameValue(line, tagName, tagValue);
 
-    if (tagName == "#EXT-X-KEY" && !isSkipUntilDiscont)
+    if (tagName == "#EXT-X-KEY")
     {
       auto attribs = ParseTagAttributes(tagValue);
       // NOTE: Multiple EXT-X-KEYs can be parsed sequentially
@@ -581,7 +577,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
         m_updateInterval = NO_VALUE;
       }
     }
-    else if (tagName == "#EXT-X-PROGRAM-DATE-TIME" && !isSkipUntilDiscont)
+    else if (tagName == "#EXT-X-PROGRAM-DATE-TIME")
     {
       programDateTime = static_cast<uint64_t>(XML::ParseDate(tagValue.c_str(), 0) * 1000);
     }
@@ -594,7 +590,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
       if (newInterval < m_updateInterval)
         m_updateInterval = newInterval;
     }
-    else if (tagName == "#EXTINF" && !isSkipUntilDiscont)
+    else if (tagName == "#EXTINF")
     {
       currentSegDurMs = static_cast<uint64_t>(STRING::ToFloat(tagValue) * 1000);
     }
@@ -745,24 +741,42 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
         }
       }
 
-      period = FindDiscontinuityPeriod(discontSeq);
-      if (period)
+      CPeriod* discontPeriod = FindDiscontinuityPeriod(discontSeq);
+      if (!discontPeriod)
       {
-        adp = period->GetAdaptationSets()[adpSetPos].get();
-        rep = adp->GetRepresentations()[reprPos].get();
-      }
-      else
-      {
-        LOG::LogF(LOGERROR, "Period of discontinuity %u not found, attempt to advance to the next",
+        // The playlist has moved past all known periods, e.g. after a long pause
+        // or after failed manifest updates
+        LOG::LogF(LOGWARNING, "Period of discontinuity %u not found, a new one is created",
                   discontSeq);
-        isSkipUntilDiscont = true;
+
+        auto newPeriodPtr = CPeriod::MakeUniquePtr();
+        newPeriodPtr->CopyHLSData(period);
+        newPeriodPtr->SetIndex(m_periodIndex++);
+        newPeriodPtr->SetStart(0);
+        newPeriodPtr->SetSequence(discontSeq);
+        discontPeriod = newPeriodPtr.get();
+        m_periods.push_back(std::move(newPeriodPtr));
       }
+
+      CAdaptationSet* discontAdp = discontPeriod->GetAdaptationSets()[adpSetPos].get();
+      CRepresentation* discontRep = discontAdp->GetRepresentations()[reprPos].get();
+
+      // An EXT-X-MAP tag placed before this tag must persist
+      if (rep->GetInitSegment().has_value())
+      {
+        discontRep->SetInitSegment(*rep->GetInitSegment());
+        discontRep->SetContainerType(rep->GetContainerType());
+      }
+
+      period = discontPeriod;
+      adp = discontAdp;
+      rep = discontRep;
 
       m_discontSeq = discontSeq;
     }
     else if (tagName == "#EXT-X-DISCONTINUITY")
     {
-      if (!newSegments.IsEmpty() && !isSkipUntilDiscont)
+      if (!newSegments.IsEmpty())
       {
         // Set the DRM info
         for (const auto& info : drmInfos)
@@ -790,7 +804,6 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
         rep->Timeline().Swap(newSegments);
       }
 
-      isSkipUntilDiscont = false;
       ++discontCount;
 
       currentSegNumber = mediaSequenceNbr;
@@ -857,7 +870,7 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
   if (m_isLive && m_updateInterval == NO_VALUE)
     m_updateInterval = 0; // Refresh at each segment
 
-  if (newSegments.IsEmpty() || isSkipUntilDiscont)
+  if (newSegments.IsEmpty())
   {
     LOG::LogF(LOGERROR, "No segments in the manifest.");
 
@@ -884,13 +897,12 @@ bool adaptive::CHLSTree::ProcessChildManifest(PLAYLIST::CPeriod* period,
   if (adp->GetStreamType() != StreamType::SUBTITLE)
   {
     uint64_t periodDuration =
-        (rep->Timeline().GetDuration() * m_periods[discontCount]->GetTimescale()) /
-        rep->GetTimescale();
+        (rep->Timeline().GetDuration() * period->GetTimescale()) / rep->GetTimescale();
 
     if (hasEndList)
-      m_periods[discontCount]->SetDuration(periodDuration);
+      period->SetDuration(periodDuration);
 
-    m_periods[discontCount]->SetTlDuration(periodDuration);
+    period->SetTlDuration(periodDuration);
   }
 
   uint64_t totalTimeMs{0};
