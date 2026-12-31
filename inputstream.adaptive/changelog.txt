@@ -1,3 +1,7 @@
+v22.3.26
+- Translations updates from Weblate
+	- sv_se, uk_ua
+
 v22.3.25 (2026-12-27)
 - Fix to prevent buffering stalls during manifest updates
 - Improvements to reduce CPU load during sample-reading when are time-consuming
