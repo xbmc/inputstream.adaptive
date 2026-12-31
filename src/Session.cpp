@@ -50,6 +50,28 @@ uint32_t MakeUniqueId(uint16_t periodIndex, uint16_t streamIndex)
   return (static_cast<uint32_t>(periodIndex) << 11) | (streamIndex & 0x7FFu);
 }
 
+bool IsAudioOrVideo(const CStream& stream)
+{
+  const INPUTSTREAM_TYPE type{stream.m_info.GetStreamType()};
+  return type == INPUTSTREAM_TYPE_VIDEO || type == INPUTSTREAM_TYPE_AUDIO;
+}
+
+/*!
+ * \brief Position of the current sample on the timeline of the audio and video packets
+ * \param stream The stream, must have a reader
+ * \param avPtsDiff The smallest PTS diff of the audio and video readers that have a PTS
+ * \return The position, comparable between all streams
+ */
+int64_t TimelinePts(const CStream& stream, std::optional<int64_t> avPtsDiff)
+{
+  const ISampleReader& reader{*stream.GetReader()};
+  if (IsAudioOrVideo(stream) && reader.DTSorPTS() != STREAM_NOPTS_VALUE)
+    return static_cast<int64_t>(reader.DTSorPTS());
+
+  // Timed by the manifest (subtitles) or without PTS
+  return static_cast<int64_t>(reader.DTSorPTSManifest()) + avPtsDiff.value_or(0);
+}
+
 /*!
  * \brief Provide a pts value that represents the time elapsed from current stream window
  * \param pts The pts value coming from the stream reader
@@ -809,6 +831,13 @@ bool SESSION::CSession::GetNextSample(ISampleReader*& sampleReader)
   CStream* waiting{nullptr};
   const auto waitDeadline = std::chrono::steady_clock::now() + SAMPLE_WAIT_BUDGET;
 
+  // Interleave on the packet PTS, the timeline Kodi plays on. DTSorPTSManifest() places every
+  // segment at its manifest start time, which is only right while the manifest durations match
+  // the media - HLS playlists do not always. Manifest-timed streams (subtitles) are mapped onto
+  // the PTS timeline with the smallest A/V PTS diff, so they arrive early rather than late
+  std::optional<int64_t> avPtsDiff;
+  m_readyStreams.clear();
+
   for (auto& stream : m_streams)
   {
     ISampleReader* streamReader{stream->GetReader()};
@@ -826,21 +855,42 @@ bool SESSION::CSession::GetNextSample(ISampleReader*& sampleReader)
         waiting = stream.get();
         break;
       }
-      else if (!streamReader->EOS())
+      else
       {
-        if (AP4_SUCCEEDED(streamReader->Start()) && streamReader->IsReady())
+        if (!streamReader->EOS() && AP4_SUCCEEDED(streamReader->Start()) &&
+            streamReader->IsReady())
         {
-          if (!res || streamReader->DTSorPTSManifest() < res->GetReader()->DTSorPTSManifest())
-          {
-            if (stream->m_adStream.OnSampleRequested())
-            {
-              waiting = stream.get();
-            }
-            else
-            {
-              res = stream.get();
-            }
-          }
+          m_readyStreams.emplace_back(stream.get());
+        }
+
+        // Without a PTS the reader has no usable diff, a finished stream only an outdated one
+        if (IsAudioOrVideo(*stream) && !streamReader->EOS() && streamReader->IsStarted() &&
+            streamReader->DTSorPTS() != STREAM_NOPTS_VALUE)
+        {
+          const int64_t ptsDiff{streamReader->GetPTSDiff()};
+          if (!avPtsDiff.has_value() || ptsDiff < *avPtsDiff)
+            avPtsDiff = ptsDiff;
+        }
+      }
+    }
+  }
+
+  if (!waiting)
+  {
+    int64_t resPts{0};
+    for (CStream* stream : m_readyStreams)
+    {
+      const int64_t pts{TimelinePts(*stream, avPtsDiff)};
+      if (!res || pts < resPts)
+      {
+        if (stream->m_adStream.OnSampleRequested())
+        {
+          waiting = stream;
+        }
+        else
+        {
+          res = stream;
+          resPts = pts;
         }
       }
     }
