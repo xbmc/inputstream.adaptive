@@ -8,12 +8,13 @@
 
 #include "WVCencSingleSampleDecrypter.h"
 
-#include "CompSettings.h"
-#include "SrvBroker.h"
 #include "CdmDecryptedBlock.h"
 #include "CdmFixedBuffer.h"
 #include "CdmTypeConversion.h"
+#include "CompSettings.h"
+#include "SrvBroker.h"
 #include "WVCdmAdapter.h"
+#include "WVDecryptWorkers.h"
 #include "cdm/media/cdm/cdm_adapter.h"
 #include "decrypters/Helpers.h"
 #include "utils/Base64Utils.h"
@@ -25,6 +26,9 @@
 #include "utils/Utils.h"
 #include "utils/log.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -35,6 +39,13 @@ namespace
 #ifdef TARGET_WEBOS
 constexpr size_t DECRYPTION_SVP_MARGIN = 64;
 #endif
+
+constexpr size_t AES_BLOCK_SIZE = 16;
+// Size of the parts decrypted at the same time, must be a multiple of AES_BLOCK_SIZE.
+// With smaller parts the fixed cost of each CDM call outweighs the gain.
+constexpr size_t PART_SIZE = 8 * 1024;
+// Number of samples to compare with the result of a normal decryption
+constexpr unsigned int PARTS_CHECKS = 3;
 
 cdm::StreamType ToCdmStreamType(DRM::DRMMediaType stream_type)
 {
@@ -72,6 +83,7 @@ CWVCencSingleSampleDecrypter::CWVCencSingleSampleDecrypter(
     m_EncryptionMode(cryptoMode)
 {
   SetParentIsOwner(false);
+  m_isPartsAllowed = CSrvBroker::GetSettings().IsWidevineMultiThread();
 
   m_cdmAdapter->AttachObserver(this);
 }
@@ -560,6 +572,70 @@ void CWVCencSingleSampleDecrypter::SetInput(cdm::InputBuffer_2& cdmInputBuffer,
                             fragInfo.m_cryptoInfo.m_skipBlocks};
 }
 
+cdm::Status CWVCencSingleSampleDecrypter::DecryptParts(const uint8_t* iv,
+                                                       const FINFO& fragInfo,
+                                                       cdm::StreamType streamType)
+{
+  const size_t size = m_decryptIn.GetDataSize();
+  const size_t parts = (size + PART_SIZE - 1) / PART_SIZE;
+  std::atomic<cdm::Status> result{cdm::Status::kSuccess};
+
+  if (!m_workers)
+  {
+    try
+    {
+      m_workers = std::make_unique<CWVDecryptWorkers>();
+    }
+    catch (const std::exception& e)
+    {
+      LOG::LogF(LOGERROR, "Cannot start the decryption threads: %s", e.what());
+      return cdm::Status::kDecryptError;
+    }
+  }
+
+  const bool isCompleted = m_workers->Run(
+      parts,
+      [&](size_t part)
+      {
+        const size_t pos = part * PART_SIZE;
+        const size_t partLen = std::min(PART_SIZE, size - pos);
+
+        // The counter of the first block of this part: the last 8 bytes of the IV are a
+        // big-endian block counter, that wraps without a carry to the first 8 bytes
+        uint8_t partIv[AES_BLOCK_SIZE];
+        std::memcpy(partIv, iv, AES_BLOCK_SIZE);
+        uint64_t counter{0};
+        for (size_t i = 8; i < AES_BLOCK_SIZE; ++i)
+          counter = (counter << 8) | iv[i];
+        counter += pos / AES_BLOCK_SIZE;
+        for (size_t i = AES_BLOCK_SIZE; i-- > 8; counter >>= 8)
+          partIv[i] = static_cast<uint8_t>(counter);
+
+        AP4_DataBuffer in;
+        AP4_DataBuffer out;
+        in.SetData(m_decryptIn.GetData() + pos, static_cast<AP4_Size>(partLen));
+        out.SetDataSize(static_cast<AP4_Size>(partLen));
+
+        const std::vector<cdm::SubsampleEntry> subsamples{{0, static_cast<uint32_t>(partLen)}};
+        cdm::InputBuffer_2 cdmIn;
+        SetInput(cdmIn, in, 1, partIv, fragInfo, subsamples);
+        CdmBuffer buf = &out;
+        CdmDecryptedBlock cdmOut;
+        cdmOut.SetDecryptedBuffer(&buf);
+
+        cdm::Status status = m_cdmAdapter->GetCDM()->DecryptConcurrent(cdmIn, &cdmOut, streamType);
+        if (status == cdm::Status::kSuccess && out.GetDataSize() != partLen)
+          status = cdm::Status::kDecryptError;
+
+        if (status == cdm::Status::kSuccess)
+          std::memcpy(m_decryptOut.UseData() + pos, out.GetData(), partLen);
+        else
+          result = status;
+      });
+
+  return isCompleted ? result.load() : cdm::Status::kDecryptError;
+}
+
 /*----------------------------------------------------------------------
 |   CWVCencSingleSampleDecrypter::DecryptSampleData
 +---------------------------------------------------------------------*/
@@ -775,7 +851,39 @@ AP4_Result CWVCencSingleSampleDecrypter::DecryptSampleData(AP4_UI32 poolId,
     cdmOut.SetDecryptedBuffer(&buf);
 
     CheckLicenseRenewal();
-    ret = m_cdmAdapter->GetCDM()->Decrypt(cdmIn, &cdmOut, ToCdmStreamType(streamType));
+    ret = cdm::Status::kDecryptError;
+    const bool useParts =
+        m_isPartsAllowed && !useCbcDecrypt && m_decryptIn.GetDataSize() >= 2 * PART_SIZE;
+
+    if (useParts)
+      ret = DecryptParts(iv, fragInfo, ToCdmStreamType(streamType));
+
+    if (!useParts || ret != cdm::Status::kSuccess || m_partsChecked < PARTS_CHECKS)
+    {
+      // The CDM interface does not promise that it can be called by several threads, so check
+      // the first results, and on a difference or an error continue without parts
+      AP4_DataBuffer partsOut;
+      const cdm::Status partsRet = ret;
+      if (useParts)
+        partsOut.SetData(m_decryptOut.GetData(), m_decryptOut.GetDataSize());
+
+      ret = m_cdmAdapter->GetCDM()->Decrypt(cdmIn, &cdmOut, ToCdmStreamType(streamType));
+
+      if (useParts && ret == cdm::Status::kSuccess)
+      {
+        ++m_partsChecked;
+        if (partsRet != cdm::Status::kSuccess ||
+            partsOut.GetDataSize() != m_decryptOut.GetDataSize() ||
+            std::memcmp(partsOut.GetData(), m_decryptOut.GetData(), partsOut.GetDataSize()) != 0)
+        {
+          LOG::LogF(LOGWARNING, "Decryption on several threads failed (status %d), disabled",
+                    static_cast<int>(partsRet));
+          m_isPartsAllowed = false;
+        }
+        else if (m_partsChecked == PARTS_CHECKS)
+          LOG::LogF(LOGDEBUG, "Decryption on several threads enabled");
+      }
+    }
 
     if (ret == cdm::Status::kSuccess)
     {

@@ -14,6 +14,7 @@
 #include "decrypters/IDecrypter.h"
 
 #include <list>
+#include <memory>
 #include <mutex>
 #include <optional>
 
@@ -22,6 +23,8 @@ namespace media
 class CdmAdapter;
 class CdmVideoFrame;
 }
+
+class CWVDecryptWorkers;
 
 using namespace DRM;
 
@@ -138,6 +141,11 @@ private:
                 const uint8_t* iv,
                 const FINFO& fragInfo,
                 const std::vector<cdm::SubsampleEntry>& subsamples);
+  /*!
+   * \brief Decrypt m_decryptIn (AES-CTR) to m_decryptOut in parts on several threads, because
+   *        the CDM uses one CPU core per call, that can be too slow for high bitrates.
+   */
+  cdm::Status DecryptParts(const uint8_t* iv, const FINFO& fragInfo, cdm::StreamType streamType);
   AP4_Result ConvertToAnnexBandInject(AP4_DataBuffer& dataIn,
                                       AP4_DataBuffer& dataOut,
                                       unsigned int subsampleCount,
@@ -157,4 +165,9 @@ private:
 
   std::optional<cdm::VideoDecoderConfig_3> m_currentVideoDecConfig;
   bool m_isTestingCapabilities{false};
+
+  // Decryption in parts
+  std::unique_ptr<CWVDecryptWorkers> m_workers;
+  unsigned int m_partsChecked{0};
+  bool m_isPartsAllowed{false};
 };

@@ -20,6 +20,7 @@
 #include <inttypes.h>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -147,8 +148,12 @@ class CdmAdapter : public std::enable_shared_from_this<CdmAdapter>,
                       cdm::DecryptedBlock* decrypted_buffer,
                       cdm::StreamType streamType = cdm::StreamType::kStreamTypeVideo);
 
-  cdm::Status InitializeAudioDecoder(
-		const cdm::AudioDecoderConfig_2& audio_decoder_config);
+        // As Decrypt, but can be called by several threads at the same time
+        cdm::Status DecryptConcurrent(const cdm::InputBuffer_2& encrypted_buffer,
+                                      cdm::DecryptedBlock* decrypted_buffer,
+                                      cdm::StreamType streamType);
+
+        cdm::Status InitializeAudioDecoder(const cdm::AudioDecoderConfig_2& audio_decoder_config);
 
 	cdm::Status InitializeVideoDecoder(
 		const cdm::VideoDecoderConfig_3& video_decoder_config);
@@ -274,6 +279,10 @@ private:
   void SendOnKeyStatusChange(const std::string& sessionId,
                              const std::vector<CdmAdapterClient::KeyInfo>& keysInfo);
 
+  cdm::Status DecryptUnlocked(const cdm::InputBuffer_2& encrypted_buffer,
+                              cdm::DecryptedBlock* decrypted_buffer,
+                              cdm::StreamType streamType);
+
   // Keep a reference to the CDM.
   base::NativeLibrary library_{nullptr};
 
@@ -281,7 +290,8 @@ private:
   std::string cdm_base_path_;
   CdmAdapterClient* client_{nullptr};
   std::mutex client_mutex_;
-  std::mutex decrypt_mutex_;
+  // Exclusive: one call at a time. Shared: DecryptConcurrent.
+  std::shared_mutex decrypt_mutex_;
   std::mutex m_closeSessionMutex;
   std::atomic<bool> m_isClosingSession;
   std::condition_variable m_sessionClosingCond;
@@ -290,7 +300,8 @@ private:
   std::string key_system_;
   CdmConfig cdm_config_;
 
-  cdm::Buffer* active_buffer_{nullptr};
+  // The output buffer of the call in progress on this thread
+  static thread_local cdm::Buffer* active_buffer_;
 
   std::promise<void> m_initPromise;
   std::future<void> m_initFuture;

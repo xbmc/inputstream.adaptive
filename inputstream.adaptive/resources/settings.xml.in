@@ -243,6 +243,16 @@
           </dependencies>
           <control type="edit" format="string" />
         </setting>
+        <setting id="widevine.multithread" type="boolean" label="30205" help="30206">
+          <level>2</level>
+          <default>false</default>
+          <dependencies>
+            <dependency type="visible">
+              <condition on="property" name="InfoBool" operator="!is">system.platform.android</condition>
+            </dependency>
+          </dependencies>
+          <control type="toggle" />
+        </setting>
       </group>
       <group id="overrides" label="30236">
         <setting id="overrides.ignore.screen.res.change" type="boolean" label="30202" help="30203">
