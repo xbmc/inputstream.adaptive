@@ -1,0 +1,36 @@
+<?xml version="1.0" ?>
+<MPD availabilityStartTime="1970-01-01T00:00:00Z" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011" publishTime="2020-06-07T11:59:55Z" timeShiftBufferDepth="PT1M20S" type="dynamic" xmlns="urn:mpeg:dash:schema:mpd:2011">
+	<Period id="0" start="PT0S">
+		<AdaptationSet contentType="video" id="1" mimeType="video/mp4" segmentAlignment="true" startWithSAP="1">
+			<Representation bandwidth="300000" codecs="avc1.42001e" frameRate="25" height="224" id="video" width="400">
+				<BaseURL>video/</BaseURL>
+				<SegmentList duration="10000" startNumber="101" timescale="1000">
+					<Initialization sourceURL="init.mp4"/>
+					<SegmentURL media="seg_101.m4s"/>
+					<SegmentURL media="seg_102.m4s"/>
+					<SegmentURL media="seg_103.m4s"/>
+					<SegmentURL media="seg_104.m4s"/>
+					<SegmentURL media="seg_105.m4s"/>
+					<SegmentURL media="seg_106.m4s"/>
+				</SegmentList>
+			</Representation>
+		</AdaptationSet>
+		<AdaptationSet contentType="audio" id="2" mimeType="audio/mp4" segmentAlignment="true" startWithSAP="1">
+			<Representation bandwidth="128000" codecs="mp4a.40.2" id="audio" audioSamplingRate="48000">
+				<BaseURL>audio/</BaseURL>
+				<SegmentList duration="10000" startNumber="99" timescale="1000">
+					<Initialization sourceURL="init.mp4"/>
+					<SegmentURL media="seg_99.m4s"/>
+					<SegmentURL media="seg_100.m4s"/>
+					<SegmentURL media="seg_101.m4s"/>
+					<SegmentURL media="seg_102.m4s"/>
+					<SegmentURL media="seg_103.m4s"/>
+					<SegmentURL media="seg_104.m4s"/>
+					<SegmentURL media="seg_105.m4s"/>
+					<SegmentURL media="seg_106.m4s"/>
+				</SegmentList>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+	<UTCTiming schemeIdUri="urn:mpeg:dash:utc:direct:2014" value="2020-06-07T11:59:55Z"/>
+</MPD>

@@ -381,6 +381,24 @@ TEST_F(HLSTreeTest, MultipleEncryptionSequence)
   }
 }
 
+TEST_F(HLSTreeTest, AbsoluteLiveTimelineProgramDateTime)
+{
+  OpenTestFileMaster("hls/encrypt_master.m3u8", "https://foo.bar/hls/video/stream_name/master.m3u8");
+  ASSERT_TRUE(OpenTestFileVariant("hls/encrypt_seq_stream.m3u8", "https://foo.bar/stream_1/out.m3u8",
+                                  tree->m_currentPeriod, tree->m_currentAdpSet,
+                                  tree->m_currentRepr));
+  EXPECT_TRUE(tree->HasAbsoluteLiveTimeline());
+}
+
+TEST_F(HLSTreeTest, NoAbsoluteLiveTimelineWithoutProgramDateTime)
+{
+  OpenTestFileMaster("hls/1v_master.m3u8", "https://foo.bar/hls/video/stream_name/master.m3u8");
+  ASSERT_TRUE(OpenTestFileVariant("hls/ts_aes_keyuriwithslash_stream_0.m3u8",
+                                  "https://foo.bar/stream_1/out.m3u8", tree->m_currentPeriod,
+                                  tree->m_currentAdpSet, tree->m_currentRepr));
+  EXPECT_FALSE(tree->HasAbsoluteLiveTimeline());
+}
+
 TEST_F(HLSTreeTest, MultipleEncryptionSequenceDrmNoKSMaster)
 {
   // master manifest contains EXT-X-SESSION-KEY that can be used to check supported DRM's

@@ -71,6 +71,22 @@ public:
   uint64_t available_time_{0}; // in ms
   uint64_t m_liveDelay{0}; // Apply a delay in seconds from the live edge
 
+  // Default live delay in secs, used when neither the manifest nor the add-on provide one
+  static constexpr uint64_t LIVE_DELAY_DEFAULT_SECS{16};
+  // Lowest live delay in secs accepted from the add-on
+  static constexpr uint64_t LIVE_DELAY_MIN_SECS{4};
+  // With a live delay below the default, the minimum number of segments
+  // to keep from the live edge (as RFC 8216 section 6.3.3 for HLS)
+  static constexpr size_t LIVE_DELAY_MIN_SEGMENTS{3};
+  // Max distance in secs before its own start position that a stream
+  // moves its live start to, to start at the same position of the other streams
+  static constexpr double LIVE_START_ALIGN_MAX_SECS{30.0};
+  // Tolerance in seconds for the rounding of the segment times of different streams
+  static constexpr double LIVE_START_ALIGN_TOLERANCE_SECS{0.001};
+  // Max difference in secs between the presentation time offsets of two streams
+  // to consider them the same (e.g. offsets rounded to the audio frames)
+  static constexpr double LIVE_PTS_OFFSET_TOLERANCE_SECS{0.1};
+
   AdaptiveTree() = default;
   AdaptiveTree(const AdaptiveTree& left);
   virtual ~AdaptiveTree() = default;
@@ -241,6 +257,54 @@ public:
    * \return True for live streaming content, otherwise false for VOD content
    */
   bool IsLive() const { return m_isLive; }
+
+  /*!
+   * \brief Check if the segment times of the live streams are on a common time base,
+   *        so a position of a stream can be found in the timeline of another stream.
+   * \return True if the streams share the time base, otherwise false
+   */
+  virtual bool HasAbsoluteLiveTimeline() const { return true; }
+
+  /*!
+   * \brief Check if the timeshift window of live content slides,
+   *        so its oldest segments are removed from the server over time.
+   * \return True if the timeshift window slides, otherwise false
+   */
+  virtual bool HasSlidingTimeshiftWindow() const { return m_isLive; }
+
+  /*!
+   * \brief Get the margin to keep on seek from the start of a sliding timeshift window.
+   * \param windowSecs The duration of the window in secs
+   * \param liveDelaySecs The live delay in secs
+   * \param lastReadSecs The position of the last sample read in secs from the window start,
+   *        if known. The player buffers the samples, so it is ahead of the displayed one.
+   * \return The margin in secs
+   */
+  static double GetTimeshiftStartMarginSecs(double windowSecs,
+                                            double liveDelaySecs,
+                                            std::optional<double> lastReadSecs);
+
+  /*!
+   * \brief Get the live start position chosen by the first stream started,
+   *        used to start the other streams (e.g. audio and video) at the same position.
+   * \return The start position in secs, if set
+   */
+  std::optional<double> GetLiveStartSecs() const;
+
+  /*!
+   * \brief Set the live start position chosen by a stream.
+   * \param secs The start position in secs
+   */
+  void SetLiveStartSecs(double secs);
+
+  /*!
+   * \brief Check if a stream has the same presentation time offset of the first stream started,
+   *        whose offset is saved. The segment times do not take the offset into account,
+   *        so with different offsets they cannot be compared between the streams.
+   * \param offsetSecs The presentation time offset of the stream in secs
+   * \return True if the offset is the same or this is the first stream, otherwise false
+   */
+  bool MatchLivePtsOffset(double offsetSecs);
 
   /*!
    * \brief Determines if a live manifest needs updates when new segments are requested
@@ -451,6 +515,11 @@ private:
       std::make_shared<const ChaptersSnapshot>()};
   // Guards the m_chaptersSnapshot pointer only, never held while doing any work
   mutable std::mutex m_chaptersSnapshotMutex;
+
+  // Live start position shared between the streams, streams can start from different threads
+  std::optional<double> m_liveStartSecs;
+  std::optional<double> m_livePtsOffsetSecs;
+  mutable std::mutex m_liveStartMutex;
 };
 
 } // namespace adaptive
