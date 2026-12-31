@@ -181,6 +181,7 @@ void CWVCdmAdapter::OnKeyStatusChange(const std::string& sessionId,
   {
     DRM::KeyInfo adpKeyInfo;
     adpKeyInfo.kid = keyInfo.kid;
+    adpKeyInfo.sessionId = sessionId;
 
     switch (keyInfo.status)
     {

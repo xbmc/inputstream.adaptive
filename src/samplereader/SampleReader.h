@@ -101,6 +101,12 @@ public:
   virtual bool GetInformation(kodi::addon::InputstreamInfo& info) = 0;
 
   /*!
+   * \brief Update the crypto session of the stream info, it can change with the key rotation.
+   * \return True if it has been changed, otherwise false.
+   */
+  virtual bool UpdateCryptoSession(kodi::addon::InputstreamInfo& info) { return false; }
+
+  /*!
    * \brief Advance the reader to requested PTS.
    * \param pts The PTS to seek for
    * \param ptsType[OPT] The timing of pts.

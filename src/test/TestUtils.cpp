@@ -11,6 +11,7 @@
 #include "../common/AdaptiveTreeFactory.h"
 #include "../common/SegTemplate.h"
 #include "../utils/Base64Utils.h"
+#include "../utils/Bento4Utils.h"
 #include "../utils/DigestMD5Utils.h"
 #include "../utils/StringUtils.h"
 #include "../utils/UrlUtils.h"
@@ -315,4 +316,35 @@ TEST_F(UtilsTest, AVCC_Conversions)
   const std::vector<uint8_t> test1Avcc = AnnexbToAvc(test1annexB);
   // Due to ignored extra bytes the reconversion cannot match test1AvccB64
   EXPECT_EQ(BASE64::Encode(test1Avcc), "AWQAIP/hACgnZAAgrQByMBQBbsBEAAADAAQAAAMAy5AAASbMAAAuD/+97gPhAIJwAQAEKP+8sA==");
+}
+
+TEST_F(UtilsTest, FragmentKeyRotationBoxes)
+{
+  // SGPD box (version 1) of "seig" grouping type, with an unprotected and a protected entry
+  const std::vector<uint8_t> kid(16, 0x01);
+  std::vector<uint8_t> sgpd = {0, 0, 0, 64, 's', 'g', 'p', 'd', 1, 0, 0, 0,
+                               's', 'e', 'i', 'g', 0, 0, 0, 20, 0, 0, 0, 2};
+  sgpd.insert(sgpd.end(), {0, 0, 0, 8}); // Reserved, pattern, isProtected, IV size
+  sgpd.insert(sgpd.end(), 16, 0);
+  sgpd.insert(sgpd.end(), {0, 0, 1, 8});
+  sgpd.insert(sgpd.end(), kid.cbegin(), kid.cend());
+
+  AP4_MemoryByteStream stream(sgpd.data(), static_cast<AP4_Size>(sgpd.size()));
+  AP4_Atom* sgpdAtom{nullptr};
+  ASSERT_TRUE(
+      AP4_SUCCEEDED(AP4_DefaultAtomFactory::Instance_.CreateAtomFromStream(stream, sgpdAtom)));
+
+  AP4_ContainerAtom traf(AP4_ATOM_TYPE_TRAF);
+  EXPECT_TRUE(BENTO4::GetTrafSeigKid(&traf).empty());
+  traf.AddChild(sgpdAtom);
+  EXPECT_EQ(BENTO4::GetTrafSeigKid(&traf), kid);
+
+  const uint8_t systemIdA[16] = {0xA};
+  const uint8_t systemIdB[16] = {0xB};
+  AP4_PsshAtom* psshB = new AP4_PsshAtom(systemIdB);
+  AP4_ContainerAtom moof(AP4_ATOM_TYPE_MOOF);
+  moof.AddChild(new AP4_PsshAtom(systemIdA));
+  EXPECT_EQ(BENTO4::FindMoofPssh(&moof, systemIdB), nullptr);
+  moof.AddChild(psshB);
+  EXPECT_EQ(BENTO4::FindMoofPssh(&moof, systemIdB), psshB);
 }
