@@ -43,6 +43,7 @@
     <summary lang="pt_BR">Cliente InputStream para transmissões adaptáveis</summary>
     <summary lang="ru_RU">Клиент InputStream для адаптивных потоков</summary>
     <summary lang="sv_SE">InputStream-klient för adaptiva strömmar</summary>
+    <summary lang="uk_UA">Клієнт InputStream для адаптивних потоків</summary>
     <summary lang="zh_CN">用于自适应流的 InputStream 客户端</summary>
     <description lang="bs_BA">InputStream klijent za adaptivne tokove. Podržani su uobičajeni protokoli tokinga kao što su MPEG-DASH, HLS i Microsoft Smooth Streaming.[CR][CR]Dodatak također ima podršku za DRM zaštićene tokove, kao što su Google Widevine, Microsoft PlayReady i drugi.[CR][CR]Za dokumentaciju posjetite: https://github.com/xbmc/inputtok.adaptive</description>
     <description lang="ca_ES">Client InputStream per a transmissions adaptatives</description>
@@ -64,7 +65,8 @@
     <description lang="pl_PL">Klient InputStream dla strumieni adaptacyjnych. Obsługiwane są popularne protokoły przesyłania strumieniowego, takie jak MPEG-DASH, HLS i Microsoft Smooth Streaming.[CR][CR]Dodatek obsługuje również strumienie chronione DRM, takie jak Google Widevine, Microsoft PlayReady i inne.[CR][CR] ]Dokumentacja znajduje się na stronie: https://github.com/xbmc/inputstream.adaptive</description>
     <description lang="pt_BR">Cliente InputStream para transmissões adaptáveis. Há suporte para protocolos de streaming comuns, como MPEG-DASH, HLS e Microsoft Smooth Streaming.[CR][CR]O addon também oferece suporte a transmissões protegidas por DRM, como Google Widevine, Microsoft PlayReady e outros.[CR][CR]Para obter a documentação, visite: https://github.com/xbmc/inputstream.adaptive</description>
     <description lang="ru_RU">Клиент InputStream для адаптивных потоков. Поддерживаются такие распространенные потоковые протоколы, как MPEG-DASH, HLS и Microsoft Smooth Streaming.[CR][CR]Дополнение также поддерживает потоки, защищенные DRM, такие как Google Widevine, Microsoft PlayReady и другие.[CR][CR]Для получения документации посетите: https://github.com/xbmc/inputstream.adaptive</description>
-    <description lang="sv_SE">InputStream-klient för adaptiva strömmar. Stöd finns för vanliga streamingprotokoll som MPEG-DASH, HLS och Microsoft Smooth Streaming.[CR][CR]Tillägget har även stöd för DRM-skyddade strömmar, som Google Widevine, Microsoft PlayReady m.fl.[CR][CR]För dokumentation besök: https://github.com/xbmc/inputstream.adaptive</description>
+    <description lang="sv_SE">InputStream-klient för adaptiva strömmar. Stöd finns för vanliga strömningsprotokoll som MPEG-DASH, HLS och Microsoft Smooth Streaming.[CR][CR]Tillägget har även stöd för DRM-skyddade strömmar, som Google Widevine, Microsoft PlayReady med flera.[CR][CR]Dokumentation finns på: https://github.com/xbmc/inputstream.adaptive</description>
+    <description lang="uk_UA">Клієнт InputStream для адаптивних потоків. Підтримуються загальні протоколи потокового передавання, такі як MPEG-DASH, HLS і Microsoft Smooth Streaming.[CR][CR]Додаток також підтримує захищені DRM-потоки, такі як Google Widevine, Microsoft PlayReady та інші.[CR][CR]Документацію див. на сайті: https://github.com/xbmc/inputstream.adaptive</description>
     <description lang="zh_CN">用于自适应流的 InputStream 客户端。支持 MPEG-DASH、HLS 和 Microsoft Smooth Streaming 等常见流协议。[CR][CR]该插件还支持 Google Widevine、Microsoft PlayReady 等 DRM 保护流。[CR][CR]如需文档，请访问：https://github.com/xbmc/inputstream.adaptive</description>
   </extension>
 </addon>
