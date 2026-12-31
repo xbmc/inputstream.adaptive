@@ -15,6 +15,9 @@
 #include "utils/StringUtils.h"
 #include "utils/log.h"
 
+#if defined(TARGET_WASM)
+#include "eme/EmeDecrypter.h"
+#endif
 #if ANDROID
 #include "widevineandroid/WVDecrypter.h"
 #else
@@ -106,6 +109,13 @@ std::shared_ptr<DRM::IDecrypter> DRM::FACTORY::GetDecrypter(STREAM_CRYPTO_KEY_SY
   {
     return std::make_shared<CClearKeyDecrypter>();
   }
+#if defined(TARGET_WASM)
+  else if (keySystem == STREAM_CRYPTO_KEY_SYSTEM_WIDEVINE ||
+           keySystem == STREAM_CRYPTO_KEY_SYSTEM_PLAYREADY)
+  {
+    return std::make_shared<CEmeDecrypter>();
+  }
+#endif
   else if (keySystem == STREAM_CRYPTO_KEY_SYSTEM_WIDEVINE)
   {
 #if ANDROID
@@ -134,6 +144,10 @@ std::vector<std::shared_ptr<DRM::IDecrypter>> DRM::FACTORY::GetDecrypters()
   std::vector<std::shared_ptr<DRM::IDecrypter>> drms;
 
   drms.emplace_back(std::make_shared<CClearKeyDecrypter>());
+
+#if defined(TARGET_WASM)
+  drms.emplace_back(std::make_shared<CEmeDecrypter>());
+#endif
 
 #if ANDROID
   drms.emplace_back(std::make_shared<CWVDecrypterA>());

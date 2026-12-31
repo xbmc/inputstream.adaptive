@@ -242,7 +242,8 @@ bool SESSION::CSession::CheckPlayableStreams(PLAYLIST::CPeriod* period)
             // the following it's an additional check for custom manifest's
             auto& caps = drmSession->capabilities;
 
-            if (repr->GetHdcpVersion() > caps.hdcpVersion ||
+            if (caps.HasFlag(DRM::Capabilities::HDCP_RESTRICTED) ||
+                repr->GetHdcpVersion() > caps.hdcpVersion ||
                 (caps.hdcpLimit > 0 && repr->GetWidth() * repr->GetHeight() > caps.hdcpLimit))
             {
               LOG::Log(LOGWARNING,
@@ -743,6 +744,15 @@ bool SESSION::CSession::PrepareStream(CStream& stream)
 
     if (!drmSession)
       return false;
+
+    if (drmSession->capabilities.HasFlag(DRM::Capabilities::HDCP_RESTRICTED))
+    {
+      LOG::LogF(LOGERROR, "The DRM does not allow to play KID %s on this device",
+                drmSession->kid.c_str());
+      GUI::ErrorDialog(GUI::GetLocalizedString(30309));
+      DeleteStreams(); // Stops the playback
+      return false;
+    }
 
     isDrmSecure = drmSession->capabilities.HasFlag(DRM::Capabilities::SECURE_PATH);
 
