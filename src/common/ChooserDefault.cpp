@@ -29,6 +29,16 @@ namespace
 
 constexpr const long long SCREEN_RES_REFRESH_SECS = 10;
 
+// Whether a bandwidth fits a limit better than another one:
+// the highest within the limit, otherwise the lowest
+bool IsBetterBandwidthFit(uint32_t bandwidth, uint32_t otherBandwidth, uint32_t limit)
+{
+  if (bandwidth <= limit)
+    return otherBandwidth > limit || bandwidth > otherBandwidth;
+
+  return otherBandwidth > limit && bandwidth < otherBandwidth;
+}
+
 } // unnamed namespace
 
 CRepresentationChooserDefault::CRepresentationChooserDefault()
@@ -220,7 +230,11 @@ PLAYLIST::CRepresentation* CRepresentationChooserDefault::GetNextRepresentation(
       score += static_cast<int>(std::sqrt(bandwidth - rep->GetBandwidth()));
     }
 
-    if (bestScore == -1 || score < bestScore)
+    // Representations can have the same resolution, or none when the manifest
+    // does not provide it, then the score alone cannot tell them apart
+    if (bestScore == -1 || score < bestScore ||
+        (score == bestScore &&
+         IsBetterBandwidthFit(rep->GetBandwidth(), nextRep->GetBandwidth(), bandwidth)))
     {
       bestScore = score;
       nextRep = rep.get();
