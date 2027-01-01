@@ -102,3 +102,14 @@ TEST_F(ChooserDefaultTest, ScreenResUpdateUnknownResolutions)
   repr = m_reprChooser->GetNextRepresentation(m_adpSet.get(), repr);
   EXPECT_EQ(repr->GetBandwidth(), 3321280U);
 }
+
+TEST_F(ChooserDefaultTest, StartUnknownResolutions)
+{
+  AddRepresentation(640930, 0, 0);
+  AddRepresentation(3321280, 0, 0);
+  AddRepresentation(8000000, 0, 0);
+  StartPlayback();
+
+  CRepresentation* repr = m_reprChooser->GetRepresentation(m_adpSet.get());
+  EXPECT_EQ(repr->GetBandwidth(), 3321280U);
+}
