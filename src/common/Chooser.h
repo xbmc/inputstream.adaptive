@@ -60,8 +60,10 @@ public:
 
   /*!
    * \brief Callback to update screen resolution.
+   * \param isPlaybackStart Set true when called to start the playback,
+   *        false for the changes reported while in playback
    */
-  void OnUpdateScreenRes();
+  void OnUpdateScreenRes(bool isPlaybackStart = false);
 
   /*!
    * \brief Set the current download speed.

@@ -68,7 +68,7 @@ IRepresentationChooser* CHOOSER::CreateRepresentationChooser()
   if (!reprChooser)
     reprChooser = new CRepresentationChooserDefault();
 
-  reprChooser->OnUpdateScreenRes();
+  reprChooser->OnUpdateScreenRes(true);
   reprChooser->Initialize(props);
 
   return reprChooser;
@@ -79,7 +79,7 @@ CHOOSER::IRepresentationChooser::IRepresentationChooser()
   m_isAdjustRefreshRate = UTILS::GUI::IsAdjustRefreshRateEnabled();
 }
 
-void CHOOSER::IRepresentationChooser::OnUpdateScreenRes()
+void CHOOSER::IRepresentationChooser::OnUpdateScreenRes(bool isPlaybackStart /* = false */)
 {
   const auto sInfo = CSrvBroker::GetResources().GetScreenInfo();
 
@@ -98,7 +98,10 @@ void CHOOSER::IRepresentationChooser::OnUpdateScreenRes()
   {
     m_screenCurrentWidth = sInfo.maxWidth;
     m_screenCurrentHeight = sInfo.maxHeight;
-    m_isForceStartsMaxRes = true;
+    // While in playback Kodi reports each display mode it switches to, forcing
+    // again would ignore the bandwidth and change the stream quality each time
+    if (isPlaybackStart)
+      m_isForceStartsMaxRes = true;
   }
   else
   {

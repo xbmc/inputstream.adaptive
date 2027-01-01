@@ -298,9 +298,13 @@ inline bool GetDirectory(const std::string& path,
 namespace gui
 {
 
+// Value returned by GetAdjustRefreshRateStatus, to be set by tests
+inline AdjustRefreshRateStatus stubAdjustRefreshRateStatus{
+    AdjustRefreshRateStatus::ADJUST_REFRESHRATE_STATUS_OFF};
+
 inline AdjustRefreshRateStatus GetAdjustRefreshRateStatus()
 {
-  return AdjustRefreshRateStatus::ADJUST_REFRESHRATE_STATUS_OFF;
+  return stubAdjustRefreshRateStatus;
 }
 
 namespace dialogs
